@@ -25,18 +25,18 @@ rune utf8_rune_at(const char* str) {
 		return str[0];
 	}
 	else if ((unsigned char)str[0] < UTF8_THREE) {
-		return (u32)(str[0] & UTF8_TWO_MASK) << 6 
+		return (u32)(str[0] & UTF8_TWO_MASK) << 6
 					| (u32)(str[1] & UTF8_INNER_MASK);
 	}
 	else if ((unsigned char)str[0] < UTF8_FOUR) {
-		return (u32)(str[0] & UTF8_THREE_MASK) << 12 
-					| (u32)(str[1] & UTF8_INNER_MASK) << 6 
+		return (u32)(str[0] & UTF8_THREE_MASK) << 12
+					| (u32)(str[1] & UTF8_INNER_MASK) << 6
 					| (u32)(str[2] & UTF8_INNER_MASK);
 	}
 	else {
-		return (u32)(str[0] & UTF8_FOUR_MASK) << 18 
-					| (u32)(str[1] & UTF8_INNER_MASK) << 12 
-					| (u32)(str[2] & UTF8_INNER_MASK) << 6 
+		return (u32)(str[0] & UTF8_FOUR_MASK) << 18
+					| (u32)(str[1] & UTF8_INNER_MASK) << 12
+					| (u32)(str[2] & UTF8_INNER_MASK) << 6
 					| (u32)(str[3] & UTF8_INNER_MASK);
 	}
 }
@@ -76,7 +76,7 @@ unsigned long int utf8_bytes(const rune* str, unsigned long int str_length) {
     return i;
 }
 
-amounts utf8_decode(const char* str, unsigned long int str_length, 
+amounts utf8_decode(const char* str, unsigned long int str_length,
                               rune* out, unsigned long int out_length) {
     unsigned long int i = 0, n = 0;
     while (i < str_length && n < out_length) {
@@ -89,7 +89,7 @@ amounts utf8_decode(const char* str, unsigned long int str_length,
                 ERROR = RAN_OUT_OF_BOUNDS;
                 return {n, i};
             }
-            else out[n] = (u32)(str[i] & UTF8_TWO_MASK) << 6 
+            else out[n] = (u32)(str[i] & UTF8_TWO_MASK) << 6
                         | (u32)(str[i + 1] & UTF8_INNER_MASK);
             ++ n, i += 2;
         }
@@ -98,8 +98,8 @@ amounts utf8_decode(const char* str, unsigned long int str_length,
                 ERROR = RAN_OUT_OF_BOUNDS;
                 return {n, i};
             }
-            else out[n] = (u32)(str[i] & UTF8_THREE_MASK) << 12 
-                        | (u32)(str[i + 1] & UTF8_INNER_MASK) << 6 
+            else out[n] = (u32)(str[i] & UTF8_THREE_MASK) << 12
+                        | (u32)(str[i + 1] & UTF8_INNER_MASK) << 6
                         | (u32)(str[i + 2] & UTF8_INNER_MASK);
             ++ n, i += 3;
         }
@@ -108,9 +108,9 @@ amounts utf8_decode(const char* str, unsigned long int str_length,
                 ERROR = RAN_OUT_OF_BOUNDS;
                 return {n, i};
             }
-            else out[n] = (u32)(str[i] & UTF8_FOUR_MASK) << 18 
-                        | (u32)(str[i + 1] & UTF8_INNER_MASK) << 12 
-                        | (u32)(str[i + 2] & UTF8_INNER_MASK) << 6 
+            else out[n] = (u32)(str[i] & UTF8_FOUR_MASK) << 18
+                        | (u32)(str[i + 1] & UTF8_INNER_MASK) << 12
+                        | (u32)(str[i + 2] & UTF8_INNER_MASK) << 6
                         | (u32)(str[i + 3] & UTF8_INNER_MASK);
             ++ n, i += 4;
         }
@@ -175,7 +175,7 @@ unsigned long int utf16_length(const char* str, unsigned long int str_length) {
     return 0; // todo
 }
 
-unsigned long int utf16_decode(const char* str, unsigned long int str_length, 
+unsigned long int utf16_decode(const char* str, unsigned long int str_length,
                                rune* out, unsigned long int out_length) {
     return 0; // todo
 }
@@ -3958,21 +3958,21 @@ static constexpr const int specific_lengths[] = {
 };
 
 static int find(const utf_range* array, int length, rune code) {
-    int low = 0, high = length - 1; 
-  
-    while (low <= high) { 
-        int mid = (low + high) / 2; 
-  
+    int low = 0, high = length - 1;
+
+    while (low <= high) {
+        int mid = (low + high) / 2;
+
         if (code.get() >= (array[mid].start & COMPARE_MASK) && code.get() <= (array[mid].end & COMPARE_MASK)) {
             if (array[mid].start & EVEN_BIT) return (mid & 1) ? -1 : mid;
             else if (array[mid].start & ODD_BIT) return (mid & 1) ? mid : -1;
             else return mid;
         }
-        else if (code.get() < array[mid].start) high = mid - 1; 
-        else low = mid + 1; 
-    } 
-  
-    return -1; 
+        else if (code.get() < array[mid].start) high = mid - 1;
+        else low = mid + 1;
+    }
+
+    return -1;
 }
 
 static int inited = 0;
@@ -3983,7 +3983,7 @@ static int inited = 0;
     static void populate_lookup_table(const utf_range* array, int length, UnicodeCategory category) {
         for (int i = 0; i < length; i ++) {
             utf_range r = array[i];
-            for (u32 c = r.start & COMPARE_MASK; c <= (r.end & COMPARE_MASK); c += (r.start & EVEN_BIT || r.start & ODD_BIT) ? 2 : 1) 
+            for (u32 c = r.start & COMPARE_MASK; c <= (r.end & COMPARE_MASK); c += (r.start & EVEN_BIT || r.start & ODD_BIT) ? 2 : 1)
                 LOOKUP_TABLE[c] = category;
         }
     }

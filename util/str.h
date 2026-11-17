@@ -16,7 +16,7 @@ i64 octaltoint(const_slice<i8> str);
 
 double tofloat(const_slice<i8> str);
 
-template<u32 N>
+template<u32 N = 8>
 struct vec_ref {
     vec<i8, N>* v;
 
@@ -52,11 +52,22 @@ struct Formatter<vec_ref<N>> {
 };
 
 template<u32 N = 8, typename... Args>
-const_slice<i8> tostring(const Args&... args) {
+own_slice<i8> tostring(const Args&... args) {
     vec<i8, N> v;
     auto r = vec_ref<N>(v);
     format(r, args...);
     return v.take_slice();
+}
+
+inline i32 operator<=>(const_slice<i8> a, const_slice<i8> b) {
+    auto minSize = min(a.size(), b.size());
+    if (auto result = memory::compare(a.data(), b.data(), minSize))
+        return result;
+    if (a.size() > b.size())
+        return 1;
+    if (a.size() < b.size())
+        return -1;
+    return 0;
 }
 
 #endif

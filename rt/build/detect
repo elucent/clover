@@ -67,13 +67,14 @@ def detectOS():
         error('Unknown operating system \'' + os + '\'')
 
 knownCCs = []
+for i in range(100, 0, -1):
+    knownCCs.append((f'clang-{i}', 'clang'))
 knownCCs.append(('clang', 'clang'))
+for i in range(100, 0, -1):
+    knownCCs.append((f'gcc-{i}', 'gcc'))
 knownCCs.append(('gcc', 'gcc'))
 knownCCs.append(('cl', 'msvc'))
 knownCCs.append(('cl.exe', 'msvc'))
-for i in range(0, 100):
-    knownCCs.append((f'clang-{i}', 'clang'))
-    knownCCs.append((f'gcc-{i}', 'gcc'))
 
 def detectCC():
     if config is not None:
@@ -87,13 +88,14 @@ def detectCC():
             return (found, compiler[1])
 
 knownCXXs = []
+for i in range(100, 0, -1):
+    knownCXXs.append((f'clang++-{i}', 'clang'))
 knownCXXs.append(('clang++', 'clang'))
+for i in range(100, 0, -1):
+    knownCXXs.append((f'g++-{i}', 'gcc'))
 knownCXXs.append(('g++', 'gcc'))
 knownCXXs.append(('cl', 'msvc'))
 knownCXXs.append(('cl.exe', 'msvc'))
-for i in range(0, 100):
-    knownCXXs.append((f'clang++-{i}', 'clang'))
-    knownCXXs.append((f'g++-{i}', 'gcc'))
 
 def detectCXX():
     if config is not None:

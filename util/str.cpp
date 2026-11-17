@@ -142,8 +142,8 @@ i64 binarytoint(const_slice<i8> str) {
 double tofloat(const_slice<i8> str) {
     i64 acc = 0;
     i64 i = 0;
-    i64 negative = 1;
-    if (str[i] == '-') i ++, negative = -1;
+    f64 scale = 1;
+    if (str[i] == '-') i ++, scale = -1;
     for (; i < str.size(); i ++) {
         i8 b = str[i];
         if UNLIKELY(b < 0) { // UTF-8
@@ -153,23 +153,39 @@ double tofloat(const_slice<i8> str) {
             i += new_ptr - (str.data() + i) - 1;
             acc += utf8_digit_value(r);
         }
-        else if (str[i] == '.') {
+        else if (b == '.' || b == 'e') {
             i ++;
             break;
         }
-        else acc *= 10, acc += str[i] - '0';
+        else acc *= 10, acc += b - '0';
     }
     double frac = 0, fpow = 0.1;
     for (; i < str.size(); i ++) {
         i8 b = str[i];
+        if (b == 'e' || b == 'E') {
+            i ++;
+            break;
+        }
         if UNLIKELY(b < 0) { // UTF-8
             rune r;
             const i8* new_ptr = utf8_decode_forward(str.data(), &r);
             i += new_ptr - (str.data() + i) - 1;
             acc += utf8_digit_value(r) * fpow;
         }
-        else frac += (str[i] - '0') * fpow;
+        else frac += (b - '0') * fpow;
         fpow /= 10;
     }
-    return (acc + frac) * negative;
+    if (i < str.size()) {
+        // We have an exponent.
+        if (str[i] == '+')
+            i ++;
+        i64 exp = toint(str.drop(i));
+        f64 ten = 1;
+        for (u32 i = 0; i < abs(exp); i ++)
+            ten *= 10;
+        if (exp < 0)
+            ten = 1 / ten;
+        scale *= ten;
+    }
+    return (acc + frac) * scale;
 }

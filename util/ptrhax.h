@@ -4,91 +4,23 @@
 #include "rt/def.h"
 #include "util/endian.h"
 
-template<typename Ptr, typename Extra>
-struct ptr_tuple {
-#ifdef RT_48BIT_ADDRESS
-    struct Padded {
-        Extra extra;
-        i8 pad[2 - sizeof(Extra)];
-    };
-
-    u64 bits;
-
-    inline void setPtr(Ptr ptr) {
-        bits &= 0xffff000000000000ull;
-        bits |= bitcast<u64>(ptr);
-    }
-
-    inline Ptr getPtr() const {
-        return bitcast<Ptr>(bits & 0x0000ffffffffffffull);
-    }
-
-    inline void setExtra(Extra extra) {
-        bits &= 0x0000ffffffffffffull;
-        bits |= (u64)bitcast<u16>(Padded { extra, {} }) << 48;
-    }
-
-    inline Extra& refExtra() {
-#ifdef RT_LITTLE_ENDIAN
-        return *bitcast<Extra*>(bitcast<i8*>(&bits));
-#else
-        return *bitcast<Extra*>(bitcast<i8*>(&bits) + 6);
-#endif
-    }
-
-    inline Extra getExtra() const {
-        Padded padded = bitcast<Padded>(u16((bits & 0xffff000000000000ull) >> 48));
-        return padded.extra;
-    }
-
-    inline void setBoth(Ptr ptr, Extra extra) {
-        bits = (bitcast<u64>(ptr) & 0x0000ffffffffffffull) | (u64)bitcast<u16>(Padded { extra, {} }) << 48;
-    }
-#else
-    Ptr ptr;
-    Extra extra;
-
-    inline void setPtr(Ptr ptr_in) {
-        ptr = ptr_in;
-    }
-
-    inline Ptr getPtr() const {
-        return ptr;
-    }
-
-    inline void setExtra(Extra extra_in) {
-        extra = extra_in;
-    }
-
-    inline Extra& refExtra() {
-        return extra;
-    }
-
-    inline Extra getExtra() const {
-        return extra;
-    }
-
-    inline void setBoth(Ptr ptr, Extra extra) {
-        setPtr(ptr);
-        setExtra(extra);
-    }
-#endif
-
-    inline ptr_tuple(Ptr ptr_in, Extra extra_in) {
-        setBoth(ptr_in, extra_in);
-    }
-};
+template<typename T>
+struct packed;
 
 template<typename T>
-struct packed_ptr {
+struct packed<T*> {
 #ifdef RT_48BIT_ADDRESS
     u8 bytes[6];
 
-    inline packed_ptr(void* ptr) {
+    inline packed() {
+        pack(nullptr);
+    }
+
+    inline packed(T* ptr) {
         pack(ptr);
     }
 
-    inline void pack(void* ptr) {
+    inline void pack(T* ptr) {
         uptr u = uptr(ptr);
         store<u32>(u & 0xffffffffu, bytes);
         store<u16>(u >> 32, bytes + 4);
@@ -104,14 +36,14 @@ struct packed_ptr {
         return (const T*)u;
     }
 #else
-    u8 bytes[sizeof(void*)];
+    u8 bytes[sizeof(T*)];
 
-    inline packed_ptr(void* ptr) {
-        store<void*>(ptr, bytes);
+    inline packed_ptr(T* ptr) {
+        store<T*>(ptr, bytes);
     }
 
-    inline void pack(void* ptr) {
-        store<void*>(ptr, bytes);
+    inline void pack(T* ptr) {
+        store<T*>(ptr, bytes);
     }
 
     inline T* unpack() {
@@ -130,6 +62,14 @@ struct packed_ptr {
         return unpack();
     }
 
+    inline const T* get() const {
+        return unpack();
+    }
+
+    inline T* get() {
+        return unpack();
+    }
+
     inline const T& operator*() const {
         return *unpack();
     }
@@ -138,59 +78,145 @@ struct packed_ptr {
         return *unpack();
     }
 
-    inline packed_ptr& operator+=(uptr u) {
+    inline packed& operator+=(uptr u) {
         pack(unpack() + u);
         return *this;
     }
 
-    inline packed_ptr& operator-=(uptr u) {
+    inline packed& operator-=(uptr u) {
         pack(unpack() + u);
         return *this;
     }
 
-    inline packed_ptr& operator++() {
+    inline packed& operator++() {
         return operator+=(1);
     }
 
-    inline packed_ptr& operator--() {
+    inline packed& operator--() {
         return operator-=(1);
     }
 
-    inline packed_ptr& operator++(int) {
+    inline packed& operator++(int) {
         auto old = *this;
         operator+=(1);
         return old;
     }
 
-    inline packed_ptr& operator--(int) {
+    inline packed& operator--(int) {
         auto old = *this;
         operator-=(1);
         return old;
     }
+
+    inline explicit operator bool() const {
+        return unpack();
+    }
+
+    template<typename U>
+    inline bool operator==(const packed<U>& other) {
+        return (void*)other.unpack() == (void*)unpack();
+    }
+
+    template<typename U>
+    inline bool operator==(const U* other) {
+        return (void*)other == (void*)unpack();
+    }
+
+    template<typename U>
+    inline bool operator!=(const packed<U>& other) {
+        return (void*)other.unpack() != (void*)unpack();
+    }
+
+    template<typename U>
+    inline bool operator!=(const U* other) {
+        return (void*)other != (void*)unpack();
+    }
+
+    template<typename U>
+    inline explicit operator U*() const {
+        return (U*)unpack();
+    }
+
+    template<typename U>
+    inline explicit operator const U*() const {
+        return (const U*)unpack();
+    }
 };
 
 #ifdef RT_48BIT_ADDRESS
-static_assert(sizeof(packed_ptr<i32>) == 6);
+static_assert(sizeof(packed<i32*>) == 6);
 #endif
 
 template<typename T>
-inline packed_ptr<T> operator+(packed_ptr<T> p, iptr diff) {
+inline packed<T*> operator+(packed<T*> p, iptr diff) {
     return p.unpack() + diff;
 }
 
 template<typename T>
-inline packed_ptr<T> operator-(packed_ptr<T> p, iptr diff) {
+inline packed<T*> operator-(packed<T*> p, iptr diff) {
     return p.unpack() - diff;
 }
 
 template<typename T>
-inline i32 operator<=>(packed_ptr<T> p, packed_ptr<T> o) {
+inline i32 operator<=>(packed<T*> p, packed<T*> o) {
     return p.unpack() <=> o.unpack();
 }
 
 template<typename T>
-inline i32 operator<=>(packed_ptr<T> p, T* o) {
+inline i32 operator<=>(packed<T*> p, T* o) {
     return p.unpack() <=> o;
 }
+
+template<typename Ptr, typename Extra>
+struct ptr_tuple {
+    packed<Ptr> ptr;
+    Extra extra;
+
+    inline void setPtr(const Ptr& p) {
+        ptr.pack(p);
+    }
+
+    inline void setPtr(Ptr&& p) {
+        ptr.pack(move(p));
+    }
+
+    inline packed<Ptr>& pointer() {
+        return ptr;
+    }
+
+    inline const packed<Ptr>& pointer() const {
+        return ptr;
+    }
+
+    inline Extra& tag() {
+        return extra;
+    }
+
+    inline Extra tag() const {
+        return extra;
+    }
+
+    inline void setTag(Extra e) {
+        extra = e;
+    }
+
+    inline ptr_tuple(const Ptr& ptr_in, Extra extra_in) {
+        setPtr(ptr_in);
+        setTag(extra_in);
+    }
+
+    inline ptr_tuple(Ptr&& ptr_in, Extra extra_in) {
+        setPtr(move(ptr_in));
+        setTag(extra_in);
+    }
+};
+
+enum class PtrTupleEnumSize : u16 {
+    Whatever
+};
+
+#ifdef RT_48BIT_ADDRESS
+static_assert(sizeof(ptr_tuple<i32*, PtrTupleEnumSize>) == 8);
+#endif
 
 #endif

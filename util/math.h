@@ -71,6 +71,11 @@ inline constexpr T max(T a, T b) {
 }
 
 template<typename T>
+inline constexpr T clamp(T a, T l, T h) {
+    return min(max(l, a), h);
+}
+
+template<typename T>
 inline constexpr T abs(T a) {
     return a < 0 ? -a : a;
 }
@@ -85,21 +90,38 @@ inline constexpr double frem(double a, double b) {
     return i - i64(i);
 }
 
-template<typename T>
-inline constexpr T ceil(T a) {
-    using I = bit_int<T>;
-    return I(a) - (I(a) < a);
+inline f32 ceil(f32 a) {
+    return __builtin_ceilf(a);
+}
+
+inline f64 ceil(f64 a) {
+    return __builtin_ceil(a);
+}
+
+inline f32 floor(f32 a) {
+    return __builtin_floorf(a);
+}
+
+inline f64 floor(f64 a) {
+    return __builtin_floor(a);
+}
+
+inline f32 round(f32 a) {
+    return __builtin_roundf(a);
+}
+
+inline f64 round(f64 a) {
+    return __builtin_round(a);
 }
 
 template<typename T>
-inline constexpr T floor(T a) {
-    using I = bit_int<T>;
-    return I(a) - (I(a) > a);
-}
-
-template<typename T>
-inline constexpr T round(T a) {
-    return floor<T>(a + T(0.5));
+inline constexpr T gcd(T a, T b) {
+    while (b) {
+        auto t = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
 }
 
 #ifndef MATH_PRECISION
@@ -188,7 +210,7 @@ static const double LOG_CONST[64] = {
     -0.017241379310344827, 0.01694915254237288, -0.016666666666666666, 0.01639344262295082, -0.016129032258064516, 0.015873015873015872, -0.015625, 0.015384615384615385
 };
 
-inline double flog(double p) {
+inline constexpr double flog(double p) {
     if (p < 0) return 0; // Log not defined for negative numbers.
     union { i64 i; double f; } cvt;
     cvt.f = p;

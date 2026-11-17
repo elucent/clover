@@ -4,6 +4,7 @@
 #include "rt/def.h"
 #include "util/malloc.h"
 #include "util/ptrhax.h"
+#include "util/rc.h"
 
 template<typename T, typename U = IsTriviallyCopyable<T>>
 struct vec_copier;
@@ -24,12 +25,30 @@ struct vec_copier<T, FalseType> {
 };
 
 template<typename T, typename U = IsTriviallyCopyable<T>>
+struct vec_mover;
+
+template<typename T>
+struct vec_mover<T, TrueType> {
+    static ALWAYSINLINE void move(T* dst, T* src, u32 n) {
+        memory::copy(dst, src, n * sizeof(T));
+    }
+};
+
+template<typename T>
+struct vec_mover<T, FalseType> {
+    static ALWAYSINLINE void move(T* dst, T* src, u32 n) {
+        for (u32 i = 0; i < n; i ++)
+            new (dst + i) T(::move(src[i]));
+    }
+};
+
+template<typename T, typename U = IsTriviallyCopyable<T>>
 struct vec_deleter;
 
 template<typename T>
 struct vec_deleter<T, TrueType> {
     static ALWAYSINLINE void free(T* src, u32 n) {
-        ::free(src);
+        delete[] src;
     }
 };
 
@@ -48,7 +67,7 @@ struct vec {
     u8 fixed[N * sizeof(T)];
 
     inline ALWAYSINLINE void free(u8* array) {
-        if (array && array != fixed)
+        if (array != fixed)
             vec_deleter<T>::free((T*)array, _size);
     }
 
@@ -63,6 +82,11 @@ struct vec {
         vec_copier<T>::copy((T*)_data, ts, n);
     }
 
+    inline ALWAYSINLINE void move(T* ts, u32 n) {
+        _size = n;
+        vec_mover<T>::move((T*)_data, ts, n);
+    }
+
     inline ALWAYSINLINE void destruct(u32 i) {
         T* tptr = (T*)_data;
         tptr[i].~T();
@@ -72,7 +96,7 @@ struct vec {
         u8* old = _data;
         u32 oldsize = _size;
         init(_capacity ? _capacity * 2 : 8);
-        copy((const T*)old, oldsize);
+        move((T*)old, oldsize);
         if (old != fixed) free(old);
     }
 
@@ -86,7 +110,7 @@ struct vec {
     }
 
     inline ~vec() {
-        if (_data != fixed) free(_data);
+        free(_data);
     }
 
     inline vec(const vec& other) {
@@ -97,9 +121,10 @@ struct vec {
     inline vec(vec&& other): _data(other._data), _size(other._size), _capacity(other._capacity) {
         if (other._data == other.fixed) {
             _data = fixed;
-            copy((const T*)other._data, _size);
+            move((T*)other._data, _size);
         }
-        other._data = nullptr;
+        other._data = other.fixed;
+        other._size = 0;
     }
 
     inline vec& operator=(const vec& other) {
@@ -117,10 +142,21 @@ struct vec {
             _data = other._data;
             _size = other._size;
             _capacity = other._capacity;
-            if (other._data == other.fixed) _data = fixed, copy((const T*)other._data, _size);
-            other._data = nullptr;
+            if (other._data == other.fixed) _data = fixed, move((T*)other._data, _size);
+            other._data = other.fixed;
+            other._size = 0;
         }
         return *this;
+    }
+
+    inline void push(T&& t) {
+        if UNLIKELY(_size + 1 > _capacity)
+            grow();
+        new((T*)_data + _size ++) T(::move(t));
+    }
+
+    inline void pushUnchecked(T&& t) {
+        new((T*)_data + _size ++) T(::move(t));
     }
 
     inline void push(const T& t) {
@@ -197,7 +233,7 @@ struct vec {
     }
 
     inline T pop() {
-        T last = static_cast<T&&>(back());
+        T last = ::move(back());
         -- _size;
         return last;
     }
@@ -232,6 +268,10 @@ struct vec {
     }
 
     inline const T* begin() const {
+        return (const T*)_data;
+    }
+
+    inline const T* data() const {
         return (const T*)_data;
     }
 
@@ -318,7 +358,7 @@ struct vec {
 
         for (u32 i = 0; i < _size; i ++) {
             if (!func(*reader))
-                *writer ++ = *reader;
+                *writer ++ = ::move(*reader);
             ++ reader;
         }
         _size = writer - (T*)_data;
@@ -345,15 +385,16 @@ struct vec {
         return element;
     }
 
-    inline slice<T> take_slice() {
-        slice<T> sl;
+    inline own_slice<T> take_slice() {
+        own_slice<T> sl;
         if (_data == fixed) {
             sl = { (T*)new i8[sizeof(T) * _size], _size };
             for (i32 i = 0; i < _size; i ++)
                 new (&sl[i]) T(operator[](i));
         } else
             sl = { (T*)_data, _size };
-        _data = nullptr;
+        _data = fixed;
+        _size = 0;
         return sl;
     }
 
@@ -374,6 +415,18 @@ struct vec {
     }
 
     inline void push() {}
+
+    inline utilities::Enumerator<T> enumerate() const {
+        return utilities::enumerate(*this);
+    }
+
+    inline utilities::ConstSpliterable<T> split(const T& t) const {
+        return operator const_slice<T>()->split(t);
+    }
+
+    inline utilities::Spliterable<T> split(const T& t) {
+        return operator slice<T>()->split(t);
+    }
 };
 
 template<typename T, u32 N = 8>
@@ -396,7 +449,7 @@ template<typename T, u32 N = max<i64>(3, i64(sizeof(void*)) - i64(sizeof(T)))>
 struct tinyvec {
     using I = bit_int<T>;
     using U = bit_uint<T>;
-    using P = packed_ptr<u8>;
+    using P = packed<u8*>;
 
     U sz;
     u8 fixed[N * sizeof(T)];
@@ -419,6 +472,16 @@ struct tinyvec {
         return load<P>(fixed + sizeof(fixed) - sizeof(P)).unpack();
     }
 
+    inline const u8* raw() const {
+        if (sz <= N)
+            return fixed;
+        return load<P>(fixed + sizeof(fixed) - sizeof(P)).unpack();
+    }
+
+    inline const T* data() const {
+        return (const T*)raw();
+    }
+
     inline T* data() {
         return (T*)raw();
     }
@@ -429,7 +492,7 @@ struct tinyvec {
     }
 
     inline void setRaw(void* ptr) {
-        auto p = P((T*)ptr);
+        auto p = P((u8*)ptr);
         store<P>(p, fixed + sizeof(fixed) - sizeof(P));
     }
 
@@ -461,6 +524,13 @@ struct tinyvec {
             grow();
         sz ++;
         new (data() + sz - 1) T(t);
+    }
+
+    inline void push(T&& t) {
+        if (sz == N || (sz > N && sz >= capacity(data())))
+            grow();
+        sz ++;
+        new (data() + sz - 1) T(move(t));
     }
 
     inline void shrink(T* old) {

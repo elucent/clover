@@ -98,8 +98,7 @@ extern vec<entry<const_slice<i8>, void(*)(TestResults&)>> test_list;
 #define ASSERT(...) do { if (!(__VA_ARGS__)) { results.results.push([=](){ println("[" BOLDRED "FAILED" RESET "] " __FILE__ ":" TOSTRING(__LINE__) ": ", #__VA_ARGS__); }); if (config::crashOnTestFailure) { results.results.pop()(); crash(); } return; } } while (false)
 #define ASSERT_WITH_MESSAGE(expr, ...) do { if (!(expr)) { results.results.push([=](){ println("[" BOLDRED "FAILED" RESET "] " __FILE__ ":" TOSTRING(__LINE__) ": ", __VA_ARGS__); }); if (config::crashOnTestFailure) { results.results.pop()(); crash(); } return; } } while (false)
 #define ASSERT_EQUAL(exp1, exp2) do { auto r1 = (exp1); auto r2 = (exp2); if (!(r1 == r2)) { results.results.push([=](){ println("[" BOLDRED "FAILED" RESET "] "  __FILE__ ":" TOSTRING(__LINE__) ": ", r1, " " GRAY, #exp1, RESET " != ", r2, " " GRAY, #exp2, RESET ""); }); if (config::crashOnTestFailure) { results.results.pop()(); crash(); } return; } } while (false)
-#define EPSILON 0.00000001
-#define ASSERT_FLOAT_EQUAL(exp1, exp2) do { auto r1 = (exp1); auto r2 = (exp2); if (abs(r1 - r2) >= EPSILON) { results.results.push([=](){ println("[" BOLDRED "FAILED" RESET "] "  __FILE__ ":" TOSTRING(__LINE__) ": ", r1, " " GRAY, #exp1, RESET " != ", r2, " " GRAY, #exp2, RESET ""); }); if (config::crashOnTestFailure) { results.results.pop()(); crash(); } return; } } while (false)
+#define ASSERT_FLOAT_EQUAL(exp1, exp2, epsilon) do { auto r1 = (exp1); auto r2 = (exp2); if (abs(r1 - r2) >= epsilon) { results.results.push([=](){ println("[" BOLDRED "FAILED" RESET "] "  __FILE__ ":" TOSTRING(__LINE__) ": ", r1, " " GRAY, #exp1, RESET " != ", r2, " " GRAY, #exp2, RESET ""); }); if (config::crashOnTestFailure) { results.results.pop()(); crash(); } return; } } while (false)
 
 inline void setup_harness(i32 argc, char** argv) {
     new (&test_map) decltype(test_map)();

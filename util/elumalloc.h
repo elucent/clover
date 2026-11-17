@@ -25,7 +25,7 @@ extern "C" void __asan_unpoison_memory_region(void const volatile *addr, size_t 
 
 // Use power-of-two based size classes. These are a little faster to classify
 // at the cost of having quite a bit more potential wasted memory.
-#define ELUMALLOC_USE_POWER_OF_TWO_SIZE_CLASSES 0
+#define ELUMALLOC_USE_POWER_OF_TWO_SIZE_CLASSES 1
 
 // Use a lookup table to find the rounded number of bytes for a size class
 // instead of computing it arithmetically.
@@ -515,7 +515,7 @@ extern "C" USED NOINLINE u32 sizeForClassOutOfLine(u32 sizeClass);
 // A List is a singly-linked list of nodes.
 
 template<typename Item>
-struct List {
+struct PrimitiveList {
     struct Node {
         Item* item;
         Node* next;
@@ -532,7 +532,7 @@ struct List {
 
     Node* head;
 
-    inline List():
+    inline PrimitiveList():
         head(nullptr) {}
 
     inline bool empty() const {
@@ -587,25 +587,25 @@ struct List {
 };
 
 template<typename Item>
-PrimitiveHeap<typename List<Item>::Node> List<Item>::NodeHeap;
+PrimitiveHeap<typename PrimitiveList<Item>::Node> PrimitiveList<Item>::NodeHeap;
 
 template<typename Item>
-struct SyncList : public List<Item> {
+struct SyncList : public PrimitiveList<Item> {
     i8 lock;
 
     inline SyncList():
-        List<Item>(), lock(0) {}
+        PrimitiveList<Item>(), lock(0) {}
 
     inline Item* pop() {
         process::lock(&lock);
-        auto item = List<Item>::pop();
+        auto item = PrimitiveList<Item>::pop();
         process::unlock(&lock);
         return item;
     }
 
     inline void push(Item* item) {
         process::lock(&lock);
-        List<Item>::push(item);
+        PrimitiveList<Item>::push(item);
         process::unlock(&lock);
     }
 };
@@ -615,7 +615,7 @@ struct SyncList : public List<Item> {
 
 struct BlockTree {
     struct Node {
-        List<Block> blocks;
+        PrimitiveList<Block> blocks;
         Node* left;
         Node* right;
 
@@ -671,7 +671,7 @@ struct BlockTree {
         assert(lock);
         if (!root) {
             root = new Node {
-                List<Block>(),
+                PrimitiveList<Block>(),
                 nullptr,
                 nullptr
             };

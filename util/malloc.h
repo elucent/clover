@@ -6,10 +6,17 @@
 #include "util/io.h"
 #include "util/math.h"
 
+#ifdef RT_ASAN
+#define SLOW_GUARD_MALLOC 0
+#define USE_MIMALLOC 0
+#define USE_LIBCMALLOC 1
+#define USE_ELUMALLOC 0
+#else
 #define SLOW_GUARD_MALLOC 0
 #define USE_MIMALLOC 0
 #define USE_LIBCMALLOC 0
 #define USE_ELUMALLOC 1
+#endif
 
 #if SLOW_GUARD_MALLOC
 

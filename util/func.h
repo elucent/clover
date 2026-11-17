@@ -51,6 +51,9 @@ template<typename Result, typename... Args>
 struct func<Result(Args...)> {
     rc<func_interface<Result(Args...)>> callable;
 
+    inline func():
+        callable() {}
+
     inline func(func&& func_in):
         callable(move(func_in.callable)) {}
 
@@ -59,24 +62,30 @@ struct func<Result(Args...)> {
 
     inline func& operator=(func&& other) {
         callable = move(other.callable);
+        return *this;
     }
 
     inline func& operator=(const func& other) {
         callable = other.callable;
+        return *this;
     }
-    
+
     template<typename Func, typename = typename IsNotSelf<remove_reference<Func>>::Type::Type>
     inline func(Func&& func_in):
-        callable(rc<func_impl<Result(Args...), Func>>(forward<decltype(func_in)>(func_in)).operator rc<func_interface<Result(Args...)>>()) {}
+        callable(ref<func_impl<Result(Args...), Func>>(forward<decltype(func_in)>(func_in)).template as<func_interface<Result(Args...)>>()) {}
 
     template<typename Func, typename = typename IsNotSelf<remove_reference<Func>>::Type::Type>
     inline func(const Func& func_in):
-        callable(rc<func_impl<Result(Args...), Func>>(Copy { func_in }).operator rc<func_interface<Result(Args...)>>()) {}
+        callable(ref<func_impl<Result(Args...), Func>>(Copy { func_in }).template as<func_interface<Result(Args...)>>()) {}
 
     inline virtual ~func() {}
 
     virtual auto operator()(Args... args) -> Result {
         return (*callable)(forward<decltype(args)>(args)...);
+    }
+
+    inline explicit operator bool() const {
+        return !!callable;
     }
 };
 

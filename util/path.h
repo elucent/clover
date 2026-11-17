@@ -29,7 +29,7 @@ constexpr bool isValidPathSegment(const_slice<i8> segment) {
 }
 
 struct Path {
-    vec<const_slice<i8>, 4> segments;
+    vec<own_slice<i8>, 4> segments;
 
     inline Path() {}
 
@@ -37,14 +37,38 @@ struct Path {
         append(base);
     }
 
-    inline ~Path() {
-        for (auto s : segments)
-            delete[] s.data();
+    inline Path(Path&& other) {
+        for (auto&& s : other.segments)
+            segments.push(move(s));
+        other.clear();
     }
 
     inline Path(const Path& other) {
-        for (auto s : other.segments)
+        for (auto& s : other.segments)
             segments.push(s.dup());
+    }
+
+    inline Path& operator=(const Path& other) {
+        if (this != &other) {
+            segments.clear();
+            for (auto& s : other.segments)
+                segments.push(s.dup());
+        }
+        return *this;
+    }
+
+    inline Path& operator=(Path&& other) {
+        if (this != &other) {
+            segments.clear();
+            for (auto&& s : other.segments)
+                segments.push(move(s));
+            other.clear();
+        }
+        return *this;
+    }
+
+    inline void clear() {
+        segments.clear();
     }
 
     inline void append(const_slice<i8> path) {
@@ -65,25 +89,43 @@ struct Path {
             segments.push(const_slice<i8>(prev, iter - prev).dup());
     }
 
-    inline Path& operator=(const Path& other) {
-        if (this != &other) {
-            for (auto s : segments)
-                delete[] s.data();
-            segments.clear();
-            for (auto s : other.segments)
-                segments.push(s.dup());
-        }
-        return *this;
+    inline void append(const Path& other) {
+        for (const auto& segment : other.segments)
+            append(segment);
     }
 
-    inline slice<i8> to_bytes() const {
+    inline void appendAndExpand(const_slice<i8> segment) {
+        array<i8, 4096> buf;
+        if (segment == cstring("."))
+            return;
+        if (segment == cstring("..")) {
+            if (segments.size())
+                segments.pop();
+            return;
+        }
+        append(segment);
+        auto bytes = to_bytes();
+        auto deref = file::readlink(buf, bytes);
+        if (deref.data() != bytes.data()) {
+            clear();
+            append(deref);
+        }
+    }
+
+    inline void appendAndExpand(const Path& other) {
+        for (const auto& segment : other.segments)
+            appendAndExpand(segment);
+    }
+
+    inline own_slice<i8> to_bytes(bool absolute = true) const {
         static_assert(sizeof(OSPathSeparators));
         rune separator = OSPathSeparators[0];
-        u32 computedLength = 1 + (segments.size() - 1) * separator.bytes();
-        for (auto s : segments) computedLength += s.size();
-        slice<i8> result = { new i8[computedLength], computedLength };
-        result[0] = '/';
-        i8* writer = result.data() + 1;
+        u32 computedLength = (absolute ? separator.bytes() : 0) + (segments.size() - 1) * separator.bytes();
+        for (const auto& s : segments) computedLength += s.size();
+        own_slice<i8> result = { new i8[computedLength], computedLength };
+        i8* writer = result.data();
+        if (absolute)
+            *writer ++ = '/';
         for (u32 i = 0; i < segments.size(); i ++) {
             if (i)
                 writer += utf8_encode(&separator, 1, writer, separator.bytes());
@@ -98,7 +140,7 @@ struct Path {
         static_assert(sizeof(OSPathSeparators));
         rune separator = OSPathSeparators[0];
         u32 computedLength = 1 + (segments.size() - 1) * separator.bytes();
-        for (auto s : segments) computedLength += s.size();
+        for (const auto& s : segments) computedLength += s.size();
         buffer[0] = '/';
         i8* writer = buffer.data() + 1;
         for (u32 i = 0; i < segments.size(); i ++) {
@@ -115,8 +157,8 @@ struct Path {
         Path result = *this;
         Path parsedChild(name);
 
-        for (auto s : parsedChild.segments)
-            result.segments.push(s);
+        for (auto& s : parsedChild.segments)
+            result.segments.push(move(s));
         parsedChild.segments.clear();
         return result;
     }
@@ -124,6 +166,41 @@ struct Path {
     inline Path parent() const {
         Path result = *this;
         delete[] result.segments.pop().data();
+        return result;
+    }
+
+    inline static Path cwd() {
+        Path path;
+        array<i8, 4096> buf;
+        path.append(file::cwd(buf));
+        return path;
+    }
+
+    inline static Path absolute(const_slice<i8> path) {
+        if (path.size() == 0)
+            return Path();
+        rune first;
+        if (!utf8_decode(path.data(), path.size(), &first, 1).runes)
+            return Path();
+        Path result;
+        array<i8, 4096> buf;
+        if (!isOSPathSeparator(first))
+            result.append(file::cwd(buf));
+        Path relative(path);
+        result.appendAndExpand(relative);
+        return result;
+    }
+
+    inline static Path relative(const Path& base, const Path& path) {
+        u32 skip = 0;
+        for (u32 i = 0; i < min(base.segments.size(), path.segments.size()); i ++) {
+            if (base.segments[i] != path.segments[i])
+                break;
+            skip = i + 1;
+        }
+        Path result;
+        for (u32 i = skip; i < path.segments.size(); i ++)
+            result.segments.push(path.segments[i].dup());
         return result;
     }
 
