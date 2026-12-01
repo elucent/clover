@@ -124,9 +124,9 @@ namespace clover {
         map<Symbol, u32> entries;
         NodeIndex owner;
         ScopeIndex index, globalIndex;
-        u32 ns = -1;
+        i32 ns = -1;
         Kind kind;
-        bool hasInChain = false;
+        bool hasNamespaceParent = false;
         bool isGenericTypeCase = false;
 
         // This is kind of important - this distinguishes a Scope as containing
@@ -152,7 +152,6 @@ namespace clover {
         void add(VariableKind kind, const AST& decl, Symbol name);
         void add(VariableKind kind, const AST& decl, TypeIndex type, Symbol name);
         void addConstant(VariableKind kind, const AST& decl, Symbol name);
-        void addImport(VariableKind kind, TypeIndex type, Symbol name);
         void addFunction(VariableKind kind, Function* function);
         void addOverloadedFunction(Overloads* overloads);
         void addIndirect(Module* module, const AST& import, Scope* defScope, u32 index, Symbol name);

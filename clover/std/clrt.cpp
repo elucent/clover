@@ -28,28 +28,31 @@ EXPORTED f64 math_fpow(f64 f, f64 p) {
     return fpow(f, p);
 }
 
+EXPORTED slice<slice<i8>> process_argv ASMLABEL("process.argv");
+EXPORTED slice<slice<i8>> process_envp ASMLABEL("process.envp");
+
 EXPORTED void clrt_init(i32 argc, i8** argv, i8** envp) ASMLABEL("clrt.init");
 EXPORTED void clrt_init(i32 argc, i8** argv, i8** envp) {
     process::init(argc, argv, envp);
     lib_init();
+
+    process_argv = { (slice<i8>*)elumalloc::allocate(sizeof(slice<i8>) * argc), argc };
+    for (i32 i = 0; i < argc; i ++)
+        process_argv[i] = cstring(argv[i]);
+    i8** count = envp;
+    while (*count)
+        count ++;
+    process_envp = { (slice<i8>*)elumalloc::allocate(sizeof(slice<i8>) * (count - envp)), count - envp };
+    count = envp;
+    while (*count) {
+        process_envp[count - envp] = cstring(*count);
+        count ++;
+    }
 }
 
 EXPORTED void clrt_deinit() ASMLABEL("clrt.deinit");
 EXPORTED void clrt_deinit() {
     process::exit(0);
-}
-
-u64 clrt_argc ASMLABEL("clrt.argc");
-i8** clrt_argv ASMLABEL("clrt.argv");
-
-extern u64 process_argc() ASMLABEL("process.argc");
-extern u64 process_argc() {
-    return clrt_argc;
-}
-
-extern const_slice<i8> process_arg(u64) ASMLABEL("process.argv");
-extern const_slice<i8> process_arg(u64 i) {
-    return cstring(clrt_argv[i]);
 }
 
 // System definitions.

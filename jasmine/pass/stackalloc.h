@@ -16,8 +16,14 @@ namespace jasmine {
                 isVarUsed.on(operand.var);
         }
 
+        for (i32 var : ctx.precolors.hasPrecolor)
+            isVarUsed.off(var);
+
         vec<Operand> varSlots;
         varSlots.expandTo(fn.variableList.size(), fn.invalid());
+
+        for (const auto& precolor : ctx.precolors.precolors)
+            varSlots[precolor.var] = precolor.alloc;
 
         i64 total8Aligned = 0, total16Aligned = 0, total32Aligned = 0, total64Aligned = 0;
         for (u32 var : isVarUsed) {
@@ -77,8 +83,7 @@ namespace jasmine {
             }
         }
 
-        allocations.stack = total64Aligned + total32Aligned + total16Aligned + total8Aligned;
-        allocations.stack = roundUpToNearest(allocations.stack, 16);
+        allocations.stack = roundUpToNearest<i32>(total64Aligned + total32Aligned + total16Aligned + total8Aligned, 16);
 
         for (BlockIndex bi = 0; bi < fn.blockList.size(); bi ++) {
             Block b = fn.block(bi);
@@ -90,12 +95,16 @@ namespace jasmine {
                 RegSet* valid = ctx.targetSpecificPasses->validRegsFor(n);
                 for (const auto& [i, o] : enumerate(n.operands())) {
                     if (o.kind == Operand::Var) {
+                        if (i == 0 && hasDef(n.opcode()))
+                            continue;
+                        if (valid[i].empty()) {
+                            n.operand(i) = varSlots[o.var];
+                            continue; // Can't be register ever - so let's just use the var slot.
+                        }
                         RegSet available = valid[i].without(used);
                         assert(!available.empty());
                         Operand reg = fn.reg(available.next());
                         used.add(reg.reg);
-                        if (i == 0 && hasDef(n.opcode()))
-                            continue;
                         fn.addNodeToInsertion(fn.addNode(Opcode::LOAD, fn.variableList[o.var].type, reg, varSlots[o.var]));
                         n.operand(i) = reg;
                     }
@@ -103,9 +112,12 @@ namespace jasmine {
                 if (hasDef(n.opcode())) {
                     assert(n.operand(0).kind == Operand::Var);
                     RegSet available = valid[0];
-                    assert(!available.empty());
+                    if (available.empty()) {
+                        n.operand(0) = varSlots[n.operand(0).var];
+                        continue;
+                    }
                     Operand reg = fn.reg(available.next());
-                    fn.addInsertion(b, i, Function::Late);
+                    fn.addInsertion(b, i + 1, Function::Early);
                     fn.addNodeToInsertion(fn.addNode(Opcode::STORE, fn.variableList[n.operand(0).var].type, varSlots[n.operand(0).var], reg));
                     n.operand(0) = reg;
                 }
@@ -117,6 +129,8 @@ namespace jasmine {
                 println("Allocated variable ", OperandLogger { fn, fn.variableById(var) }, " to ", OperandLogger { fn, allocations.allocations[var] });
             }
         }
+
+        fn.executeInsertions();
     }
 
     template<typename Target>

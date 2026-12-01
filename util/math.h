@@ -90,30 +90,6 @@ inline constexpr double frem(double a, double b) {
     return i - i64(i);
 }
 
-inline f32 ceil(f32 a) {
-    return __builtin_ceilf(a);
-}
-
-inline f64 ceil(f64 a) {
-    return __builtin_ceil(a);
-}
-
-inline f32 floor(f32 a) {
-    return __builtin_floorf(a);
-}
-
-inline f64 floor(f64 a) {
-    return __builtin_floor(a);
-}
-
-inline f32 round(f32 a) {
-    return __builtin_roundf(a);
-}
-
-inline f64 round(f64 a) {
-    return __builtin_round(a);
-}
-
 template<typename T>
 inline constexpr T gcd(T a, T b) {
     while (b) {
@@ -149,6 +125,23 @@ inline i64 ipow(i64 n, i64 p) {
         b <<= 1;
     }
     return acc;
+}
+
+template<typename T>
+inline constexpr T ceil(T a) {
+    using I = bit_int<T>;
+    return I(a) - (I(a) < a);
+}
+
+template<typename T>
+inline constexpr T floor(T a) {
+    using I = bit_int<T>;
+    return I(a) - (I(a) > a);
+}
+
+template<typename T>
+inline constexpr T round(T a) {
+    return floor<T>(a + T(0.5));
 }
 
 static const double E = 2.718281828459045235,

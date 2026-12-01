@@ -290,6 +290,9 @@ namespace jasmine {
                 case Opcode::OFFSET_FIELD:
                 case Opcode::OFFSET_INDEX:
                     unreachable("Address-offset instructions should have been lowered into other addressing or arithmetic instructions by this point.");
+                case Opcode::PACK_FIELDS:
+                case Opcode::UNPACK_FIELDS:
+                    break;
                 case Opcode::PUSH:
                 case Opcode::POP:
                     assert(node.operands().size() == 1);

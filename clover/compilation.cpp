@@ -169,7 +169,7 @@ namespace clover {
         cwdPath = file::cwd(cwdbuf).dup();
         auto path = Path(cwdPath);
         auto* dir = root;
-        for (auto s : path.segments) {
+        for (const auto& s : path.segments) {
             assert(this == dir->compilation);
             dir = dir->ensureDirectoryByName(sym(s));
         }
@@ -183,7 +183,6 @@ namespace clover {
         delete[] cwdPath.data();
         if (shims) delete shims;
     }
-
 
     JITRuntimeShims* Compilation::ensureJITRuntimeShims() {
         if (!shims) {

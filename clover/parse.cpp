@@ -48,6 +48,10 @@ namespace clover {
         // we return fake new indent tokens.
         u32 impliedIndents;
 
+        // How many __iterN variables are in use at the moment. Kind of a hack,
+        // probably all for loop parsing should be replaced.
+        u32 iterationVars;
+
         bool justParsedLine;
 
         constexpr static u64 SkipIfEnclosedMask
@@ -2128,6 +2132,9 @@ namespace clover {
             bindings.push(parseBindingGroup(module, visitor));
         }
 
+        auto prevBindings = visitor.iterationVars;
+        visitor.iterationVars += bindings.size();
+
         IndexedAST body = preParsedBody;
         if (!isPostfix) {
             if (visitor.peek().token != PunctuatorColon) {
@@ -2142,6 +2149,8 @@ namespace clover {
                 body = parseStatement(module, visitor);
         }
 
+        visitor.iterationVars = prevBindings;
+
         vec<IndexedAST> seq;
 
         // First, we set up all our iterators.
@@ -2151,7 +2160,7 @@ namespace clover {
                 break;
             case BindingKind::In: {
                 array<i8, 64> buffer;
-                auto name = prints(buffer, "__iter", i);
+                auto name = prints(buffer, "__iter", prevBindings + i);
                 seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)),
                     module->addInitial(ASTKind::CallMethod, origin(binding.firstToken, binding.lastToken), Identifier(MethodIter), module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos))));
                 binding.items = seq.back().child(1).asOperand();
@@ -2159,7 +2168,7 @@ namespace clover {
             }
             case BindingKind::RangeDecreasing: {
                 array<i8, 64> buffer;
-                auto name = prints(buffer, "__iter", i);
+                auto name = prints(buffer, "__iter", prevBindings + i);
                 IndexedAST init = module->fromOperand(binding.high).reconstituteOrigin(binding.highPos);
                 if (!binding.highInclusive)
                     init = module->addInitial(ASTKind::Sub, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
@@ -2172,7 +2181,7 @@ namespace clover {
             }
             case BindingKind::RangeIncreasing: {
                 array<i8, 64> buffer;
-                auto name = prints(buffer, "__iter", i);
+                auto name = prints(buffer, "__iter", prevBindings + i);
                 IndexedAST init = module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos);
                 if (!binding.lowInclusive)
                     init = module->addInitial(ASTKind::Add, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
@@ -2252,7 +2261,7 @@ namespace clover {
                         module->addInitial(
                             ASTKind::CallMethod,
                             origin(binding.firstToken, binding.lastToken),
-                            Identifier(MethodRead),
+                            Identifier(MethodPeek),
                             module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos)
                         )
                     ));

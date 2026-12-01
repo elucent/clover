@@ -1,4 +1,4 @@
-use std/rt
+use std/rt, std/maybe
 
 # Declare file buffer storage
 
@@ -99,13 +99,18 @@ i8 get(input):
     input.get(&byte)
     return byte
 
+U read(type T, type U, T input):
+    U result: uninit
+    input.read(&result)
+    return result
+
 # Standard IO interface for input and output, for Files.
 
 bool eof?(File file):
     var entry: IOTable[file.id]
     entry.eof and entry.start == entry.end
 
-i8 peek(File file):
+i8 peekchar(File file):
     var entry: IOTable[file.id]
     if entry.start == entry.end:
         return 0 if entry.eof
@@ -162,7 +167,7 @@ File put(File file, i8[] string):
 bool eof?(i8[] string):
     |string| == 0
 
-i8 peek(i8[] string):
+i8 peekchar(i8[] string):
     return string[0]
 
 i8[] get(i8[] string, i8* byte):
@@ -198,9 +203,9 @@ own i8[] read(File f):
 
 fun read(io, u64* number):
     var acc: 0, mul: 1
-    while io.peek() >= i8('0') and io.peek() <= i8('9'):
+    while not io.eof?() and io.peekchar() >= i8('0') and io.peekchar() <= i8('9'):
         acc *= 10
-        var digit: (io.peek() - i8('0')) as u64
+        var digit: (io.peekchar() - i8('0')) as u64
         acc += digit
         io = io.advance(1)
     *number = acc
@@ -208,7 +213,7 @@ fun read(io, u64* number):
 
 fun read(io, i64* number):
     i64 mul: 1
-    if io.peek() == '-' as i8:
+    if io.peekchar() == '-' as i8:
         mul = -1
         io = io.advance(1)
     u64 num
@@ -276,31 +281,32 @@ i8[] sprint(i8[] buffer, x):
 
 type FileLineIterator:
     File file
+    own i8[] buffer
+    u32 capacity, size
+    bool cached
 
 FileLineIterator lines(File file):
-    FileLineIterator(file)
+    FileLineIterator(file, (new i8[8]) as own i8[], 8, 0, false)
 
 FileLineIterator iter(FileLineIterator iter):
     iter
 
 FileLineIterator next(FileLineIterator iter):
-    iter
+    FileLineIterator(iter.file, iter.buffer, iter.capacity, 0, false)
 
-own i8[] read(FileLineIterator iter):
-    var entry: IOTable[iter.file.id]
-    for entry.start <= i < entry.end:
-        if entry.buf[i] == '\n' as i8:
-            var result: new i8[i + 1 - entry.start]
-            result[:] = entry.buf[entry.start:i + 1]
-            entry.start = i + 1
-            return own i8[](result)
-    if entry.eof:
-        var result: new i8[entry.end - entry.start]
-        result[:] = entry.buf[entry.start:entry.end]
-        entry.start = entry.end
-        return own i8[](result)
-    iter.file.flushInput()
-    return iter.read()
+i8[] peek(FileLineIterator* iter):
+    return iter.buffer[:iter.size] if iter.cached
+    var ch: iter.file.get()
+    while not iter.file.eof?() and ch != i8('\n') and ch != 0:
+        if iter.size == iter.capacity:
+            var old: iter.buffer
+            iter.buffer = (new i8[iter.capacity * 2]) as own i8[]
+            iter.buffer[:iter.capacity] = old
+            iter.capacity *= 2
+        iter.buffer[iter.size ++] = ch
+        ch = iter.file.get()
+    iter.cached = true
+    return iter.buffer[:iter.size]
 
 bool done(FileLineIterator iter):
     return iter.file.eof?()

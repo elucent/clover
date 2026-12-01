@@ -26,7 +26,7 @@ Directory* getInstallDirectory(Compilation* compilation) {
         println("[FILE]\tFound compiler install directory ", pathstr);
     Path path(pathstr);
     Directory* result = compilation->root;
-    for (auto s : path.segments.take(path.segments.size() - 1))
+    for (const auto& s : path.segments.take(path.segments.size() - 1))
         result = result->ensureDirectoryByName(compilation->sym(s));
     return result;
 }
@@ -45,7 +45,7 @@ i32 main(i32 argc, i8** argv, i8** envp) {
     bool isImmediatelyExecuted = false;
     u32 numSourceFiles = 0;
 
-    vec<const_slice<i8>> linkerArgs;
+    vec<const_slice<i8>> linkerArgs, subArgv;
 
     for (u32 i = 1; i < argc; i ++) {
         auto arg = cstring(argv[i]);
@@ -59,6 +59,10 @@ i32 main(i32 argc, i8** argv, i8** envp) {
             }
         };
         if (arg[0] == '-') switch (arg[1]) {
+            case '-':
+                for (i ++; i < argc; i ++)
+                    subArgv.push(cstring(argv[i]));
+                break;
             case 'l':
             case 'L':
                 linkerArgs.push(cstring(argv[i]));
@@ -197,7 +201,7 @@ i32 main(i32 argc, i8** argv, i8** envp) {
 
         if (isImmediatelyExecuted) {
             array<i8, 256> buffer;
-            process::exec(prints(buffer, "./", outputFile.take(outputFile.size() - 2)), slice<const_slice<i8>>{ nullptr, 0 });
+            process::exec(prints(buffer, "./", outputFile.take(outputFile.size() - 2)), subArgv);
             file::remove(outputFile.take(outputFile.size() - 2));
         }
     }

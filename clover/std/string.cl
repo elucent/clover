@@ -28,7 +28,7 @@ StringSplitter lines(i8[] string):
 StringSplitter iter(StringSplitter iter):
     iter
 
-i8[] read(StringSplitter* iter):
+i8[] peek(StringSplitter* iter):
     if iter.nextOffset >= 0:
         return iter.string[:iter.nextOffset]
     for i < |iter.string|:
@@ -42,15 +42,15 @@ i8[] read(StringSplitter* iter):
             iter.nextOffset = i + 1
     return iter.string
 
-i8[] read!(StringSplitter* iter):
-    var result: iter.read(), bump: iter.nextOffset
+i8[] peek!(StringSplitter* iter):
+    var result: iter.peek(), bump: iter.nextOffset
     bump += |iter.pattern| if bump < |iter.string|
     iter.string = iter.string[bump:]
     iter.nextOffset = -1
     return result
 
 StringSplitter next(StringSplitter iter):
-    iter.read()
+    iter.peek()
     var bump: iter.nextOffset
     bump += |iter.pattern| if bump < |iter.string|
     iter.string = iter.string[bump:]

@@ -59,7 +59,7 @@
 #define BOLD    "\033[1m"
 #define ITALIC  "\033[3m"
 #define BLACK   "\033[30m"      /* Black */
-#define GRAY   "\033[1;30m"      /* Black */
+#define GRAY   "\033[1;30m"      /* Gray */
 #define RED     "\033[31m"      /* Red */
 #define GREEN   "\033[32m"      /* Green */
 #define YELLOW  "\033[33m"      /* Yellow */
@@ -217,6 +217,26 @@ namespace types {
     template<typename T>
     constexpr bool isSigned = IsSigned<T>::value;
 
+    template<typename T>
+    struct IsUnsigned { constexpr static bool value = false; };
+
+    template<> struct IsUnsigned<u8> { constexpr static bool value = true; };
+    template<> struct IsUnsigned<u16> { constexpr static bool value = true; };
+    template<> struct IsUnsigned<u32> { constexpr static bool value = true; };
+    template<> struct IsUnsigned<u64> { constexpr static bool value = true; };
+
+    template<typename T>
+    constexpr bool isUnsigned = IsUnsigned<T>::value;
+
+    template<typename T>
+    struct IsFloat { constexpr static bool value = false; };
+
+    template<> struct IsFloat<f32> { constexpr static bool value = true; };
+    template<> struct IsFloat<f64> { constexpr static bool value = true; };
+
+    template<typename T>
+    constexpr bool isFloat = IsFloat<T>::value;
+
     template<typename T, typename U>
     struct IsSame { constexpr static bool value = false; };
 
@@ -274,6 +294,24 @@ namespace types {
 
     template<typename T>
     using remove_reference = typename RemoveReference<T>::Type;
+
+    template<bool B>
+    struct Guard;
+
+    template<>
+    struct Guard<true> { using Type = u32; };
+
+    template<bool B>
+    using guard = typename Guard<B>::Type;
+
+    template<bool B, typename T>
+    struct EnableIf;
+
+    template<typename T>
+    struct EnableIf<true, T> { using Type = T; };
+
+    template<bool B, typename T>
+    using enableIf = typename EnableIf<B, T>::Type;
 
     // Pairs
     template<typename A, typename B>
@@ -448,14 +486,29 @@ namespace utilities {
     inline void swap(T& a, T& b);
 
     inline void out_of_line_assert(bool);
+
+    template<typename T>
+    struct Enumerator;
+
+    template<typename T>
+    struct Spliterable;
+
+    template<typename T>
+    struct ConstSpliterable;
 }
 
 namespace types {
     using utilities::out_of_line_assert;
+    using utilities::Enumerator;
+    using utilities::Spliterable;
+    using utilities::ConstSpliterable;
 
     // Slices
     template<typename T>
     struct slice;
+
+    template<typename T>
+    struct own_slice;
 
     template<typename T>
     struct const_slice {
@@ -519,11 +572,14 @@ namespace types {
             return { (const U*)items, iword(length * sizeof(T) / sizeof(U)) };
         }
 
-        inline slice<T> dup() const;
+        inline own_slice<T> dup() const;
 
         inline explicit operator bool() const {
             return items;
         }
+
+        inline Enumerator<T> enumerate() const;
+        inline ConstSpliterable<T> split(const T&) const;
     };
 
     template<typename T>
@@ -626,10 +682,84 @@ namespace types {
             return { (U*)items, iword(length * sizeof(T) / sizeof(U)) };
         }
 
-        inline slice<T> dup() const;
+        inline own_slice<T> dup() const;
 
         inline explicit operator bool() const {
             return items;
+        }
+
+        inline Enumerator<T> enumerate() const;
+        inline ConstSpliterable<T> split(const T&) const;
+        inline Spliterable<T> split(const T&);
+    };
+
+    template<typename T>
+    inline iword find(const_slice<T> slice, const T& item) {
+        for (u32 i = 0; i < slice.size(); i ++)
+            if (slice[i] == item)
+                return i;
+        return -1;
+    }
+
+    template<typename T>
+    inline iword find(slice<T> slice, const T& item) {
+        for (u32 i = 0; i < slice.size(); i ++)
+            if (slice[i] == item)
+                return i;
+        return -1;
+    }
+
+    template<typename T>
+    struct own_slice : public slice<T> {
+        inline own_slice():
+            slice<T>(nullptr, 0) {}
+
+        inline own_slice(const_slice<T> data):
+            slice<T>(data.dup()) {}
+
+        inline own_slice(T* data, u64 length):
+            slice<T>(data, length) {}
+
+        inline own_slice(u64 length):
+            slice<T>(new T[length], length) {}
+
+        ~own_slice() {
+            if (slice<T>::items) {
+                for (u32 i = 0; i < slice<T>::size(); i ++)
+                    slice<T>::items[i].~T();
+                delete[] (i8*)slice<T>::items;
+            }
+        }
+
+        own_slice(const own_slice<T>& other) = delete;
+        own_slice& operator=(const own_slice& other) = delete;
+
+        own_slice(own_slice&& other): slice<T>(other.items, other.length) {
+            other.items = nullptr;
+            other.length = 0;
+        }
+
+        own_slice& operator=(own_slice&& other) {
+            if (this != &other) {
+                if (slice<T>::items)
+                    delete[] slice<T>::items;
+                slice<T>::items = other.items;
+                slice<T>::length = other.length;
+                other.items = nullptr;
+                other.length = 0;
+            }
+            return *this;
+        }
+
+        inline slice<T> take(iword n) const {
+            return slice<T>::take(n);
+        }
+
+        inline slice<T> take() {
+            auto result = slice<T>(slice<T>::items, slice<T>::length);
+            slice<T>::items = nullptr;
+            slice<T>::length = 0;
+            return result;
         }
     };
 
@@ -638,8 +768,10 @@ namespace types {
     struct array {
         T items[N];
 
+        inline constexpr array() {}
+
         template<typename... Args>
-        array(const Args&... args): items{ args... } {}
+        inline constexpr array(const Args&... args): items{ args... } {}
 
         inline constexpr const T& operator[](iword i) const {
             if (i < 0) return items[N + i];
@@ -960,16 +1092,22 @@ namespace utilities {
         return -1;
     }
 
-    inline const_slice<i8> cstring(const i8* str) {
+    inline constexpr slice<i8> cstring(i8* str) {
+        return slice<i8> { str, findc(str, 0) };
+    }
+
+    inline constexpr const_slice<i8> cstring(const i8* str) {
         return const_slice<i8> { str, findc(str, 0) };
     }
 
     template<typename T>
-    inline slice<T> dup(const_slice<T> s) {
+    inline own_slice<T> dup(const_slice<T> s) {
+        if (!s.size())
+            return own_slice<T>();
         T* data = new T[s.size()];
         for (u32 i = 0; i < s.size(); i ++)
             data[i] = s[i];
-        return { data, s.size() };
+        return own_slice<T>(data, s.size());
     }
 }
 
@@ -981,12 +1119,12 @@ namespace types {
     }
 
     template<typename T>
-    slice<T> const_slice<T>::dup() const {
+    own_slice<T> const_slice<T>::dup() const {
         return utilities::dup(*this);
     }
 
     template<typename T>
-    slice<T> slice<T>::dup() const {
+    own_slice<T> slice<T>::dup() const {
         return utilities::dup((const_slice<T>)*this);
     }
 
@@ -1002,7 +1140,7 @@ namespace types {
     };
 
     inline bool operator==(const_slice<i8> a, const_slice<i8> b) {
-        return a.size() == b.size() && !memory::compare(a.data(), b.data(), a.size());
+        return a.size() == b.size() && (a.data() == b.data() || !memory::compare(a.data(), b.data(), a.size()));
     }
 
     template<typename V>
@@ -1954,6 +2092,126 @@ namespace utilities {
     template<typename T, typename U>
     auto zip(const T& left, const U& right) -> Zipper<decltype(left.begin()), decltype(right.begin())> {
         return Zipper { span(left), span(right) };
+    }
+
+    template<typename S, typename T>
+    struct Spliterator {
+        S slice;
+        T split;
+        mutable i64 cachedSplit;
+        bool followsSplit;
+
+        inline Spliterator(S slice_in, const T& split_in):
+            slice(slice_in), split(split_in), cachedSplit(-1), followsSplit(false) {}
+
+        inline i64 splitpoint() const {
+            for (i64 i = 0; i < slice.size(); i ++) {
+                if (slice[i] == split) {
+                    return i;
+                }
+            }
+            return slice.size();
+        }
+
+        inline S operator*() const {
+            if (cachedSplit < 0)
+                cachedSplit = splitpoint();
+            return slice.take(cachedSplit);
+        }
+
+        inline Spliterator& operator++() {
+            if (slice.size() == 0) {
+                followsSplit = false;
+                cachedSplit = -1;
+                return *this;
+            }
+            if (cachedSplit < 0)
+                cachedSplit = splitpoint();
+            if (cachedSplit == slice.size()) {
+                slice = slice.drop(cachedSplit);
+                cachedSplit = -1;
+                followsSplit = false;
+            } else {
+                slice = slice.drop(cachedSplit + 1);
+                cachedSplit = -1;
+                followsSplit = true;
+            }
+            return *this;
+        }
+
+        inline bool operator==(const Spliterator& other) const {
+            return other.slice.data() == slice.data() && other.slice.size() == slice.size() && other.followsSplit == followsSplit;
+        }
+    };
+
+    template<typename T>
+    struct ConstSpliterable {
+        const_slice<T> internal;
+        T split;
+
+        inline ConstSpliterable(const_slice<T> internal_in, const T& split_in):
+            internal(internal_in), split(split_in) {}
+
+        inline Spliterator<const_slice<T>, T> begin() const {
+            return Spliterator<const_slice<T>, T>(internal, split);
+        }
+
+        inline Spliterator<const_slice<T>, T> end() const {
+            return Spliterator<const_slice<T>, T>(internal.drop(internal.size()), split);
+        }
+    };
+
+    template<typename T>
+    struct Spliterable {
+        slice<T> internal;
+        T split;
+
+        inline Spliterable(slice<T> internal_in, const T& split_in):
+            internal(internal_in), split(split_in) {}
+
+        inline Spliterator<slice<T>, T> begin() const {
+            return Spliterator<slice<T>, T>(internal, split);
+        }
+
+        inline Spliterator<slice<T>, T> end() const {
+            return Spliterator<slice<T>, T>(internal.drop(internal.size()), split);
+        }
+    };
+
+    template<typename T>
+    auto split(const_slice<T> items, const T& split) -> ConstSpliterable<T> {
+        return ConstSpliterable(items, split);
+    }
+
+    template<typename T>
+    auto split(slice<T> items, const T& split) -> Spliterable<T> {
+        return Spliterable(items, split);
+    }
+}
+
+namespace types {
+    template<typename T>
+    inline Enumerator<T> const_slice<T>::enumerate() const {
+        return utilities::enumerate(*this);
+    }
+
+    template<typename T>
+    inline ConstSpliterable<T> const_slice<T>::split(const T& t) const {
+        return utilities::split(*this, t);
+    }
+    template<typename T>
+    inline Enumerator<T> slice<T>::enumerate() const {
+        return utilities::enumerate(*this);
+    }
+
+    template<typename T>
+    inline ConstSpliterable<T> slice<T>::split(const T& t) const {
+        return utilities::split(*this, t);
+    }
+
+    template<typename T>
+    inline Spliterable<T> slice<T>::split(const T& t) {
+        return utilities::split(*this, t);
     }
 }
 

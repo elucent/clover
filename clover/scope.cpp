@@ -10,11 +10,13 @@ namespace clover {
     Scope::Scope(Kind kind_in, Module* module_in, Function* function_in, Scope* parent_in, NodeIndex owner_in, ScopeIndex index_in):
         module(module_in), parent(parent_in), function(function_in), owner(owner_in), index(index_in), kind(kind_in) {
         globalIndex = module->compilation->numScopes ++;
+        hasNamespaceParent = (parent ? parent->hasNamespaceParent : false) || kind == Kind::Namespace;
     }
 
     Scope::Scope(Kind kind_in, Module* module_in, Scope* parent_in, NodeIndex owner_in, ScopeIndex index_in):
         module(module_in), parent(parent_in), function(nullptr), owner(owner_in), index(index_in), kind(kind_in) {
         globalIndex = module->compilation->numScopes ++;
+        hasNamespaceParent = (parent ? parent->hasNamespaceParent : false) || kind == Kind::Namespace;
         if (parent) {
             Scope* p = parent;
             while (p->kind != Kind::Root) {
@@ -48,7 +50,7 @@ namespace clover {
         if (function)
             var = function->addLocal(kind, decl, name).index;
         else
-            var = module->addGlobal(kind, decl, name).index;
+            var = module->addGlobal(kind, decl, name, this).index;
         entries.put(name, var);
         inTable.add(name.symbol);
     }
@@ -133,7 +135,7 @@ namespace clover {
         if (function)
             var = function->addLocal(kind, decl, type, name).index;
         else
-            var = module->addGlobal(kind, decl, type, name).index;
+            var = module->addGlobal(kind, decl, type, name, this).index;
         entries.put(name, var);
         inTable.add(name.symbol);
     }
@@ -170,22 +172,6 @@ namespace clover {
             var = this->function->addLocalFunction(kind, function).index;
         else
             var = module->addGlobalFunction(kind, function).index;
-        entries.put(name, var);
-        inTable.add(name.symbol);
-    }
-
-    void Scope::addImport(VariableKind kind, TypeIndex type, Symbol name) {
-        if (entries.find(name) != entries.end()) {
-            auto prev = entries.find(name)->value;
-            const auto& varInfo = function ? function->locals[prev] : module->globals[prev];
-            error(module, IndexedToken(), "Duplicate definition of symbol '", module->str(name), "'.");
-            return;
-        }
-        u32 var;
-        if (function)
-            var = function->addLocalImport(kind, type, name).index;
-        else
-            var = module->addGlobalImport(kind, type, name).index;
         entries.put(name, var);
         inTable.add(name.symbol);
     }

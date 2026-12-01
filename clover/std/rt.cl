@@ -74,8 +74,8 @@ in process:
     void trap()
     void exit(i32 exitCode)
     i32 exec(i8[] path, i8[][] argv)
-    u32 argc()
-    i8[] arg(u32 i)
+
+    i8[][] argv, envp
 
 ##########
 #  Time  #

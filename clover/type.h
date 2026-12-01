@@ -742,6 +742,8 @@ namespace clover {
         inline void take(ConstraintList&& other) {
             sz = other.sz;
             forwarded = other.forwarded;
+            needsRefinement = other.needsRefinement;
+            hasRefinementList = other.hasRefinementList;
             if (forwarded)
                 return;
             if (sz <= 3) for (u32 i = 0; i < sz; i ++)
@@ -851,9 +853,7 @@ namespace clover {
         }
 
         inline Constraint* begin() {
-            if UNLIKELY(hasRefinementList)
-                return data() + 1;
-            return data();
+            return data() + hasRefinementList;
         }
 
         inline Constraint* end() {
@@ -861,9 +861,7 @@ namespace clover {
         }
 
         inline const Constraint* begin() const {
-            if UNLIKELY(hasRefinementList)
-                return data() + 1;
-            return data();
+            return data() + hasRefinementList;
         }
 
         inline const Constraint* end() const {

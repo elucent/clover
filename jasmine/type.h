@@ -52,6 +52,10 @@ namespace jasmine {
     inline bool isArray(const Function& fn, TypeIndex type);
     inline bool isFunction(const Function& fn, TypeIndex type);
 
+    struct Module;
+    TypeContext& typeContext(Module* module);
+    TypeContext& typeContext(Function& fn);
+
     struct CompoundType {
         enum Kind : u32 {
             STRUCT, ARRAY, VECTOR, FUNCTION, UNION

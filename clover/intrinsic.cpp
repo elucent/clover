@@ -20,7 +20,7 @@ namespace clover {
         return new Function(compilation, type.index, MethodNext, true, intrinsic);
     }
 
-    Function* createSliceRead(Compilation* compilation) {
+    Function* createSlicePeek(Compilation* compilation) {
         auto types = compilation->types;
         Type var = types->var();
         Type type = FunctionBuilder(types, var, types->encode<TypeKind::Slice>(NoRefTraits, var)).build(types);
@@ -34,7 +34,7 @@ namespace clover {
             assert(params.size() == 1);
             return module->add(ASTKind::GetIndex, origin, scope, returnType, params[0], Constant::IntConst(0));
         };
-        return new Function(compilation, type.index, MethodRead, true, intrinsic);
+        return new Function(compilation, type.index, MethodPeek, true, intrinsic);
     }
 
     Function* createSliceDone(Compilation* compilation) {
@@ -123,7 +123,7 @@ namespace clover {
         Compilation* compilation = scope->module->compilation;
         scope->addFunction(VariableKind::Function, createSliceNext(compilation));
         scope->addFunction(VariableKind::Function, createSliceDone(compilation));
-        scope->addFunction(VariableKind::Function, createSliceRead(compilation));
+        scope->addFunction(VariableKind::Function, createSlicePeek(compilation));
         scope->addFunction(VariableKind::Function, createSliceIter(compilation));
         scope->addFunction(VariableKind::Function, createSliceContains(compilation));
     }

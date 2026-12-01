@@ -174,7 +174,12 @@ namespace clover {
         macro(IfElse, ifElse, if_else, false, 3) \
         macro(Ternary, ternary, ternary, false, 3) \
         macro(While, while, while, false, 2) \
-        macro(For, for, for, false, 3) \
+        macro(ForIn, forIn, for_in, false, 4) /* Pattern Iterable BreakIf? ContinueUnless? */ \
+        macro(ForRangeIncr, forRangeIncr, for_range_incr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
+        macro(ForRangeDecr, forRangeDecr, for_range_decr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
+        macro(ForInExpr, forInExpr, for_in_expr, false, 4) /* Pattern Iterable BreakIf? ContinueUnless? */ \
+        macro(ForRangeIncrExpr, forRangeIncrExpr, for_range_incr_expr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
+        macro(ForRangeDecrExpr, forRangeDecrExpr, for_range_decr_expr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
         macro(Then, then, then, false, 2) \
         macro(Break, break, break, false, 0) \
         macro(Continue, continue, continue, false, 0) \
@@ -1195,20 +1200,6 @@ namespace clover {
         inline Local addLocalNamespace(Namespace* ns);
         inline Local addLocalGenericType(GenericType* genericType);
 
-        inline Local addLocalImport(VariableKind kind, TypeIndex type, Symbol name) {
-            assert(kind != VariableKind::Function);
-
-            VariableInfo info;
-            info.kind = kind;
-            info.scope = VariableInfo::Local;
-            info.isImport = true;
-            info.functionIndex = InvalidNode;
-            info.type = type;
-            info.name = name;
-            locals.push(info);
-            return Local(locals.size() - 1);
-        }
-
         inline Local addLocalIndirect(ScopeIndex scope, u32 index) {
             VariableInfo info;
             info.type = InvalidType;
@@ -1554,6 +1545,11 @@ namespace clover {
         // definitions reachable from the top-level that are not within a
         // function body.
         vec<VariableInfo, 8> globals;
+
+        // Because we erase namespace information after the name resolution
+        // pass, but namespaces are significant for mangling names of globals,
+        // we track the parent namespaces of each global here.
+        vec<NamespaceTree*, 8> globalParentNamespaces;
 
         // The const decl order specifies the order of evaluation for top-level
         // constants. This is needed because locally-defined constants might be
@@ -2384,6 +2380,14 @@ namespace clover {
             return Global(globals.size() - 1);
         }
 
+        inline NamespaceTree* enclosingNamespace(Scope* scope) {
+            if (!scope || !scope->hasNamespaceParent)
+                return nullptr;
+            while (scope->kind != Scope::Kind::Namespace)
+                scope = scope->parent;
+            return scope->module->namespaces[scope->ns]->node;
+        }
+
         inline Global addGlobalOverload(Overloads* overloads) {
             VariableInfo info;
             info.type = InvalidType;
@@ -2392,6 +2396,7 @@ namespace clover {
             info.name = overloads->name;
             info.overloadsIndex = overloadIndex(overloads);
             globals.push(info);
+            globalParentNamespaces.push(nullptr);
             return Global(globals.size() - 1);
         }
 
@@ -2403,6 +2408,7 @@ namespace clover {
             info.constantIndex = globalConstants.size();
             info.name = name;
             globals.push(info);
+            globalParentNamespaces.push(nullptr);
 
             // This is a really weird setup but I don't really want to refactor
             // it because it does work. Basically, our local constants (i.e.
@@ -2433,6 +2439,7 @@ namespace clover {
             } else
                 info.constantIndex = globalConstants.size();
             globals.push(info);
+            globalParentNamespaces.push(nullptr);
 
             if (scope->module != this) {
                 ConstInfo constInfo = (scope->function ? scope->function->constants : scope->module->globalConstants)[constantIndex];
@@ -2441,23 +2448,23 @@ namespace clover {
             return Global(globals.size() - 1);
         }
 
-        inline Global addGlobal(VariableKind kind, Symbol name) {
-            return addGlobal(kind, InvalidNode, InvalidType, name);
+        inline Global addGlobal(VariableKind kind, Symbol name, Scope* scope) {
+            return addGlobal(kind, InvalidNode, InvalidType, name, scope);
         }
 
-        inline Global addGlobal(VariableKind kind, TypeIndex type, Symbol name) {
-            return addGlobal(kind, InvalidNode, type, name);
+        inline Global addGlobal(VariableKind kind, TypeIndex type, Symbol name, Scope* scope) {
+            return addGlobal(kind, InvalidNode, type, name, scope);
         }
 
-        inline Global addGlobal(VariableKind kind, AST decl, Symbol name) {
-            return addGlobal(kind, decl.node, InvalidType, name);
+        inline Global addGlobal(VariableKind kind, AST decl, Symbol name, Scope* scope) {
+            return addGlobal(kind, decl.node, InvalidType, name, scope);
         }
 
-        inline Global addGlobal(VariableKind kind, AST decl, TypeIndex type, Symbol name) {
-            return addGlobal(kind, decl.node, type, name);
+        inline Global addGlobal(VariableKind kind, AST decl, TypeIndex type, Symbol name, Scope* scope) {
+            return addGlobal(kind, decl.node, type, name, scope);
         }
 
-        inline Global addGlobal(VariableKind kind, NodeIndex decl, TypeIndex type, Symbol name) {
+        inline Global addGlobal(VariableKind kind, NodeIndex decl, TypeIndex type, Symbol name, Scope* scope) {
             VariableInfo info;
             info.kind = kind;
             info.scope = VariableInfo::Global;
@@ -2466,6 +2473,7 @@ namespace clover {
             info.type = type;
             info.name = name;
             globals.push(info);
+            globalParentNamespaces.push(enclosingNamespace(scope));
             return Global(globals.size() - 1);
         }
 
@@ -2532,6 +2540,7 @@ namespace clover {
             info.type = function->typeIndex;
             info.name = function->name;
             globals.push(info);
+            globalParentNamespaces.push(nullptr);
             return Global(globals.size() - 1);
         }
 
@@ -2544,20 +2553,7 @@ namespace clover {
             info.type = InvalidType;
             info.name = genericType->name;
             globals.push(info);
-            return Global(globals.size() - 1);
-        }
-
-        inline Global addGlobalImport(VariableKind kind, TypeIndex type, Symbol name) {
-            assert(kind != VariableKind::Function);
-
-            VariableInfo info;
-            info.kind = kind;
-            info.scope = VariableInfo::Global;
-            info.isImport = true;
-            info.functionIndex = InvalidNode;
-            info.type = type;
-            info.name = name;
-            globals.push(info);
+            globalParentNamespaces.push(nullptr);
             return Global(globals.size() - 1);
         }
 
@@ -2570,6 +2566,7 @@ namespace clover {
             info.defScope = scope;
             info.index = index;
             globals.push(info);
+            globalParentNamespaces.push(enclosingNamespace(scopes[scope]));
             return Global(globals.size() - 1);
         }
 
@@ -2584,6 +2581,7 @@ namespace clover {
             info.type = InvalidType;
             info.name = ns->name();
             globals.push(info);
+            globalParentNamespaces.push(nullptr);
             return Global(globals.size() - 1);
         }
 
@@ -2597,6 +2595,7 @@ namespace clover {
             info.decl = InvalidNode;
             info.name = name;
             globals.push(info);
+            globalParentNamespaces.push(nullptr);
             return Global(globals.size() - 1);
         }
 
@@ -2633,7 +2632,7 @@ namespace clover {
                 return addGlobalNamespace(other->namespaces[otherEntry.namespaceIndex]);
             if (otherEntry.kind == VariableKind::Constant)
                 return addConstantIndirect(scope, otherEntry.constantIndex, otherEntry.name);
-            return addGlobal(otherEntry.kind, otherEntry.type, otherEntry.name);
+            return addGlobal(otherEntry.kind, otherEntry.type, otherEntry.name, scope);
         }
 
         inline VariableHandle lookup(Scope* scope, Symbol name) {
@@ -3539,7 +3538,12 @@ namespace clover {
             case ASTKind::If:
             case ASTKind::IfElse:
             case ASTKind::While:
-            case ASTKind::For:
+            case ASTKind::ForIn:
+            case ASTKind::ForRangeIncr:
+            case ASTKind::ForRangeDecr:
+            case ASTKind::ForInExpr:
+            case ASTKind::ForRangeIncrExpr:
+            case ASTKind::ForRangeDecrExpr:
             case ASTKind::Match:
             case ASTKind::Case:
             case ASTKind::StructDecl:
@@ -3673,12 +3677,18 @@ namespace clover {
     inline Note::Note(ArtifactData* module_in, AST node_in, const_slice<i8> message_in):
         module(module_in), node(node_in.node), child(-1), message(message_in), isNode(true), isPos(false) {}
 
+    inline Note::Note(ArtifactData* module_in, AST node_in, own_slice<i8>&& message_in):
+        module(module_in), node(node_in.node), child(-1), message(move(message_in)), isNode(true), isPos(false) {}
+
     template<typename... Args>
     inline Note::Note(ArtifactData* module_in, AST node_in, const Args&... args):
         Note(module_in, node_in, tostring(args...)) {}
 
     inline Note::Note(ArtifactData* module_in, ChangePosition node_in, const_slice<i8> message_in):
         module(module_in), node(node_in.ast.node), child(node_in.child), message(message_in), isNode(true), isPos(false) {}
+
+    inline Note::Note(ArtifactData* module_in, ChangePosition node_in, own_slice<i8>&& message_in):
+        module(module_in), node(node_in.ast.node), child(node_in.child), message(move(message_in)), isNode(true), isPos(false) {}
 
     template<typename... Args>
     inline Note::Note(ArtifactData* module_in, ChangePosition node_in, const Args&... args):
@@ -3691,12 +3701,18 @@ namespace clover {
     inline Error::Error(ArtifactData* module_in, AST node_in, const_slice<i8> message_in):
         Note(module_in, node_in, message_in), next(nullptr) {}
 
+    inline Error::Error(ArtifactData* module_in, AST node_in, own_slice<i8>&& message_in):
+        Note(module_in, node_in, move(message_in)), next(nullptr) {}
+
     template<typename... Args>
     inline Error::Error(ArtifactData* module_in, AST node_in, const Args&... args):
         Error(module_in, node_in, tostring(args...)) {}
 
     inline Error::Error(ArtifactData* module_in, ChangePosition node_in, const_slice<i8> message_in):
         Note(module_in, node_in, message_in), next(nullptr) {}
+
+    inline Error::Error(ArtifactData* module_in, ChangePosition node_in, own_slice<i8>&& message_in):
+        Note(module_in, node_in, move(message_in)), next(nullptr) {}
 
     template<typename... Args>
     inline Error::Error(ArtifactData* module_in, ChangePosition node_in, const Args&... args):

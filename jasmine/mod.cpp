@@ -1,5 +1,11 @@
 #include "jasmine/mod.h"
 #include "jasmine/pass/target.h"
+#include "jasmine/pass/helpers.h"
+#include "jasmine/pass/lower.h"
+#include "jasmine/pass/regalloc.h"
+#include "jasmine/pass/stackalloc.h"
+#include "jasmine/pass/validate.h"
+#include "jasmine/pass/generate.h"
 
 namespace jasmine {
     Module::Module(const i8* moduleName):

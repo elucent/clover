@@ -199,8 +199,6 @@ JASMINE_EXPORT double jasmine_value_of_f64(JasmineFunction function, JasmineOper
 JASMINE_EXPORT JasmineNode jasmine_create_nop(JasmineFunction function);
 JASMINE_EXPORT JasmineNode jasmine_create_var(JasmineFunction function, JasmineType type, JasmineOperand dest);
 JASMINE_EXPORT JasmineNode jasmine_create_mov(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand src);
-JASMINE_EXPORT JasmineNode jasmine_create_pack(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand* fields, size_t field_count);
-JASMINE_EXPORT JasmineNode jasmine_create_unpack(JasmineFunction function, JasmineType type, JasmineOperand* outputs, size_t output_count, JasmineOperand src);
 JASMINE_EXPORT JasmineNode jasmine_create_add(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand left, JasmineOperand right);
 JASMINE_EXPORT JasmineNode jasmine_create_sub(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand left, JasmineOperand right);
 JASMINE_EXPORT JasmineNode jasmine_create_mul(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand left, JasmineOperand right);

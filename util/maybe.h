@@ -206,7 +206,7 @@ struct alignas(T) maybe {
                 get().~T();
             if (m) {
                 new (repr.data()) T(m.take());
-                m.repr.invalidate() = false;
+                m.repr.invalidate();
                 repr.validate();
             } else
                 repr.invalidate();

@@ -1,8 +1,6 @@
 #ifndef JASMINE_PASS_TARGET_H
 #define JASMINE_PASS_TARGET_H
 
-#include "jasmine/pass/validate.h"
-
 #ifdef RT_AMD64
 #include "jasmine/pass/amd64.h"
 #endif

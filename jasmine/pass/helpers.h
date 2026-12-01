@@ -100,6 +100,33 @@ namespace jasmine {
         }
     }
 
+    inline Operand operandFromPlacement(Function& fn, MaybePair<ASMVal> placement) {
+        if (placement.isPair())
+            return fn.regPair(placement.first.reg, placement.second.reg);
+        else {
+            ASMVal singular = placement.first;
+            if (singular.is_reg()) return fn.reg(singular.reg);
+            else if (singular.kind == ASMVal::MEM) {
+                assert(singular.memkind == ASMVal::REG_OFFSET);
+                return fn.memory(singular.base, singular.offset);
+            }
+        }
+        unreachable("Can't convert placement to operand");
+    }
+
+    template<typename Target>
+    void TargetSpecificPasses<Target>::placeCall(Function& fn, TypeIndex type, CachedCall& call) const {
+        void* state = Target::start_placing_parameters();
+        const auto& fntype = fn.typeContext()[type];
+        call.returnValue = operandFromPlacement(fn, placeReturnValue(fn, fntype.returnType(), state));
+        for (u32 i = 0; i < fntype.argumentCount; i ++) {
+            auto t = fntype.arguments()[i];
+            auto placement = placeParameter(fn, t, state);
+            call.parameters.push(operandFromPlacement(fn, placement));
+        }
+        Target::finish_placing_parameters(state);
+    }
+
     template<typename Target>
     Repr TargetSpecificPasses<Target>::repr(TypeIndex type) const {
         if (type < 0) {
@@ -168,8 +195,8 @@ namespace jasmine {
         template<TypeIndex T, u32 N>
         inline void moveWithSize(Operand dstOperand, Operand srcOperand, Operand scratch, u32 size, u32 dstOffset, u32 srcOffset) {
             u32 i = 0;
-            for (; i < size / N; i ++)
-                moveWithOffset(T, dstOperand, srcOperand, scratch, dstOffset + i * N, srcOffset + i * N);
+            for (; i <= size - N; i += N)
+                moveWithOffset(T, dstOperand, srcOperand, scratch, dstOffset + i, srcOffset + i);
             if (i != size)
                 moveWithOffset(T, dstOperand, srcOperand, scratch, dstOffset + size - N, srcOffset + size - N);
         }
@@ -216,7 +243,7 @@ namespace jasmine {
 
     template<typename Target>
     void TargetSpecificPasses<Target>::lowerTypes(Module* module) {
-        TypeContext& typeCtx = module->typeContext();
+        TypeContext& typeCtx = typeContext(module);
         for (u32 i = reprs.size(); i < typeCtx.types.size(); i ++) {
             const CompoundType& compound = typeCtx[i];
             Repr repr;
@@ -444,20 +471,6 @@ namespace jasmine {
     template<typename T>
     inline Scratches scratchAndClobberNode(PassContext& ctx, Function& fn, Node node, RegSet& clobbers) {
         return scratchAndClobberNode<typename T::Underlying>(ctx, fn, node, clobbers);
-    }
-
-    inline Operand operandFromPlacement(Function& fn, MaybePair<ASMVal> placement) {
-        if (placement.isPair())
-            return fn.regPair(placement.first.reg, placement.second.reg);
-        else {
-            ASMVal singular = placement.first;
-            if (singular.is_reg()) return fn.reg(singular.reg);
-            else if (singular.kind == ASMVal::MEM) {
-                assert(singular.memkind == ASMVal::REG_OFFSET);
-                return fn.memory(singular.base, singular.offset);
-            }
-        }
-        unreachable("Can't convert placement to operand");
     }
 
     template<typename Target>

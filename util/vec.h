@@ -590,6 +590,12 @@ struct tinyvec {
         return sz;
     }
 
+    inline void clear() {
+        for (u32 i = 0; i < sz; i ++)
+            data()[i].~T();
+        sz = 0;
+    }
+
     template<typename Func>
     inline void removeIf(Func&& func) {
         T* begin = data();

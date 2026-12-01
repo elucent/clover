@@ -313,6 +313,8 @@ namespace jasmine {
             function = nullptr;
         }
 
+        if UNLIKELY(config::printJasmineData)
+            println(mod->values);
         ctx.targetSpecificPasses->generateData(mod, as);
     }
 
@@ -332,6 +334,8 @@ namespace jasmine {
 
     void compileModuleOnly(Module* mod, Assembly& as, u32 optLevel, bool validate) {
         PassContext& ctx = mod->passContext();
+        if UNLIKELY(config::printJasmineData)
+            println(mod->values);
         ctx.targetSpecificPasses->generateData(mod, as);
     }
 

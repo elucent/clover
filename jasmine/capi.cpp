@@ -195,14 +195,6 @@ JASMINE_EXPORT JasmineNode jasmine_create_mov(JasmineFunction function, JasmineT
     return JasmineNode { .index = (int32_t)F(function).addNode(Opcode::MOV, type.index, O(dest), O(src)).index() };
 }
 
-JASMINE_EXPORT JasmineNode jasmine_create_pack(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand* fields, size_t field_count) {
-    return JasmineNode { .index = (int32_t)F(function).addNode(Opcode::PACK, type.index, O(dest), const_slice<Operand>{ (const Operand*)fields, (iword)field_count }).index() };
-}
-
-JASMINE_EXPORT JasmineNode jasmine_create_unpack(JasmineFunction function, JasmineType type, JasmineOperand* outputs, size_t output_count, JasmineOperand src) {
-    return JasmineNode { .index = (int32_t)F(function).addNode(Opcode::UNPACK, type.index, const_slice<Operand>{ (const Operand*)outputs, (iword)output_count }, O(src)).index() };
-}
-
 #define UNARY(opcode) { \
     return JasmineNode { .index = (int32_t)F(function).addNode(Opcode:: opcode, type.index, O(dest), O(src)).index() }; \
 }
@@ -741,8 +733,6 @@ JASMINE_EXPORT JasmineBlock jasmine_current_block(JasmineBuilder builder) {
 JASMINE_EXPORT void jasmine_append_nop(JasmineBuilder builder) { B(builder).add(jasmine_create_nop(B(builder).func())); }
 JASMINE_EXPORT void jasmine_append_var(JasmineBuilder builder, JasmineType type, JasmineOperand dest) { B(builder).add(jasmine_create_var(B(builder).func(), type, dest)); }
 JASMINE_EXPORT void jasmine_append_mov(JasmineBuilder builder, JasmineType type, JasmineOperand dest, JasmineOperand src) { B(builder).add(jasmine_create_mov(B(builder).func(), type, dest, src)); }
-JASMINE_EXPORT void jasmine_append_pack(JasmineBuilder builder, JasmineType type, JasmineOperand dest, JasmineOperand* fields, size_t field_count) { B(builder).add(jasmine_create_pack(B(builder).func(), type, dest, fields, field_count)); }
-JASMINE_EXPORT void jasmine_append_unpack(JasmineBuilder builder, JasmineType type, JasmineOperand* outputs, size_t output_count, JasmineOperand src) { B(builder).add(jasmine_create_unpack(B(builder).func(), type, outputs, output_count, src)); }
 JASMINE_EXPORT void jasmine_append_add(JasmineBuilder builder, JasmineType type, JasmineOperand dest, JasmineOperand left, JasmineOperand right) { B(builder).add(jasmine_create_add(B(builder).func(), type, dest, left, right)); }
 JASMINE_EXPORT void jasmine_append_sub(JasmineBuilder builder, JasmineType type, JasmineOperand dest, JasmineOperand left, JasmineOperand right) { B(builder).add(jasmine_create_sub(B(builder).func(), type, dest, left, right)); }
 JASMINE_EXPORT void jasmine_append_mul(JasmineBuilder builder, JasmineType type, JasmineOperand dest, JasmineOperand left, JasmineOperand right) { B(builder).add(jasmine_create_mul(B(builder).func(), type, dest, left, right)); }

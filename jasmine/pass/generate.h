@@ -3,6 +3,7 @@
 
 #include "util/config.h"
 #include "jasmine/pass/helpers.h"
+#include "jasmine/mod.h"
 
 namespace jasmine {
     template<typename Target>
@@ -749,7 +750,12 @@ namespace jasmine {
                     relKind = Reloc::ABS64_LE;
                 else
                     relKind = Reloc::ABS64_BE;
-                as.ref(CODE_SECTION, DEF_GLOBAL, relKind, Label::fromSym(value.sym));
+                Section section = CODE_SECTION;
+                if (&buf == &as.data)
+                    section = DATA_SECTION;
+                if (&buf == &as.stat)
+                    section = STATIC_SECTION;
+                as.ref(section, DEF_GLOBAL, relKind, Label::fromSym(value.sym));
                 break;
             }
             case Value::Data: {
@@ -761,7 +767,12 @@ namespace jasmine {
                     relKind = Reloc::ABS64_LE;
                 else
                     relKind = Reloc::ABS64_BE;
-                as.ref(DATA_SECTION, DEF_GLOBAL, relKind, Label::fromSym(value.sym));
+                Section section = CODE_SECTION;
+                if (&buf == &as.data)
+                    section = DATA_SECTION;
+                if (&buf == &as.stat)
+                    section = STATIC_SECTION;
+                as.ref(section, DEF_GLOBAL, relKind, Label::fromSym(value.sym));
                 break;
             }
             case Value::Static: {

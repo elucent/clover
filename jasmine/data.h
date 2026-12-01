@@ -126,6 +126,9 @@ namespace jasmine {
         void defStaticUninit(Symbol sym, TypeIndex type);
         void defData(Symbol sym, Value word);
 
+        const_slice<i8> moduleName() const;
+        const_slice<i8> str(Symbol sym) const;
+
         Value makeI8Array(TypeIndex type, const_slice<i8> data);
         Value makeI16Array(TypeIndex type, const_slice<i16> data);
         Value makeI32Array(TypeIndex type, const_slice<i32> data);
@@ -141,6 +144,113 @@ namespace jasmine {
         template<typename T>
         Value makeArray(TypeIndex type, const_slice<T> data);
     };
+
+    struct ValueLogger {
+        const ValueTable& table;
+        Value value;
+    };
+
+    template<typename IO, typename Format = Formatter<IO>>
+    inline IO format_impl(IO io, const ValueLogger& vl) {
+        switch (vl.value.kind) {
+            case Value::I8:
+                return format(io, "(i8)", vl.value.intValue(vl.table.constants));
+            case Value::I16:
+                return format(io, "(i16)", vl.value.intValue(vl.table.constants));
+            case Value::I32:
+                return format(io, "(i32)", vl.value.intValue(vl.table.constants));
+            case Value::I64:
+                return format(io, "(i64)", vl.value.intValue(vl.table.constants));
+            case Value::Ptr:
+                return format(io, "(ptr)", vl.value.intValue(vl.table.constants));
+            case Value::F32:
+                return format(io, "(f32)", vl.value.f32Value(vl.table.constants));
+            case Value::F64:
+                return format(io, "(f64)", vl.value.f64Value(vl.table.constants));
+            case Value::Func:
+                return format(io, "func:", vl.table.str(vl.value.sym));
+            case Value::Static:
+                return format(io, "static:", vl.table.str(vl.value.sym));
+            case Value::Data:
+                return format(io, "data:", vl.table.str(vl.value.sym));
+            case Value::Array: {
+                const Value* data = &vl.table.words[vl.value.ref] + 1;
+                const auto& arrayType = typeContext(vl.table.mod)[data[-1].type];
+
+                io = format(io, '[');
+                if (arrayType.elementType() < 0 && data[-1].isSpecialized) switch (arrayType.elementType()) {
+                    case I8:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(i8)", (((i8*)data)[i]));
+                        break;
+                    case U8:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(u8)", (((u8*)data)[i]));
+                        break;
+                    case I16:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(i16)", (((i16*)data)[i]));
+                        break;
+                    case U16:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(u16)", (((u16*)data)[i]));
+                        break;
+                    case I32:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(i32)", (((i32*)data)[i]));
+                        break;
+                    case U32:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(u32)", (((u32*)data)[i]));
+                        break;
+                    case F32:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(f32)", (((f32*)data)[i]));
+                        break;
+                    case I64:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(i64)", (((i64*)data)[i]));
+                        break;
+                    case U64:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(u64)", (((u64*)data)[i]));
+                        break;
+                    case F64:
+                        for (u32 i = 0; i < arrayType.length(); i ++)
+                            io = format(io, i > 0 ? ", " : "", "(f64)", (((f64*)data)[i]));
+                        break;
+                    default:
+                        unreachable("Unexpected array element type when logging data value.");
+                } else for (u32 i = 0; i < arrayType.length(); i ++)
+                    io = format(io, i > 0 ? ", " : "", ValueLogger { vl.table, data[i] });
+                return format(io, ']');
+            }
+            case Value::Struct: {
+                const Value* data = &vl.table.words[vl.value.ref] + 1;
+                const auto& structType = typeContext(vl.table.mod)[data[-1].type];
+                io = format(io, '{');
+                for (u32 i = 0; i < structType.fieldCount; i ++)
+                    io = format(io, i > 0 ? ", " : "", ValueLogger { vl.table, data[i] });
+                return format(io, '}');
+            }
+            case Value::Union: {
+                Value child = vl.table.words[vl.value.ref + 1];
+                return format(io, '(', TypeLogger { typeContext(vl.table.mod), vl.table.words[vl.value.ref].type }, ")", ValueLogger { vl.table, child });
+            }
+        }
+    }
+
+    template<typename IO, typename Format = Formatter<IO>>
+    inline IO format_impl(IO io, const ValueTable& table) {
+        io = format(io, "=== Data definitions for module ", table.moduleName(), " ===\n\n");
+        for (const auto& [k, v] : table.dataDefs)
+            io = format(io, "data ", table.str(k), " = ", ValueLogger { table, v }, '\n');
+        for (const auto& [k, v] : table.staticDefs)
+            io = format(io, "static ", table.str(k), " = ", ValueLogger { table, v }, '\n');
+        for (const auto& [k, v] : table.staticUninitDefs)
+            io = format(io, "static ", table.str(k), " = uninit ", TypeLogger { typeContext(table.mod), v }, '\n');
+        return io;
+    }
 }
 
 #endif

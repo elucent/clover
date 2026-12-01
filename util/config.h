@@ -40,10 +40,12 @@ enum class PassTimeUnit {
     macro(printJasmineDOTBeforeOpts, print-jasmine-dot-before-opts, bool, false, Jasmine, "Write jasmine IR graph as GraphViz output before it gets optimized.") \
     macro(printJasmineDOTAfterOpts, print-jasmine-dot-after-opts, bool, false, Jasmine, "Write jasmine IR graph as GraphViz output after the last optimization.") \
     macro(printJasmineDOTBeforeEachPass, print-jasmine-dot-before-each-pass, bool, false, Jasmine, "Write jasmine IR graph as GraphViz output before every optimization pass.") \
+    macro(printJasmineData, print-jasmine-data, bool, false, Jasmine, "Write jasmine data definitions to standard output before generating the binary.") \
     macro(jasmineFunctionFilter, jasmine-function-filter, const_slice<i8>, cstring(""), Jasmine, "Specify a filter (substring of function name) to limit which Jasmine functions log their IR.") \
     macro(jasminePassFilter, jasmine-pass-filter, const_slice<i8>, cstring(""), Jasmine, "Specify a filter (substring of pass name) to limit which passes Jasmine functions log their IR for.") \
     macro(jasmineDOTFile, jasmine-dot-file, const_slice<i8>, cstring(""), Jasmine, "Path to write jasmine GraphViz output to.") \
     macro(jasminePassTimingUnit, jasmine-pass-timing-unit, PassTimeUnit, PassTimeUnit::Milliseconds, Jasmine, "Time unit to use when reporting compilation time (valid units are s, ms, us, ns, and ticks).") \
+    macro(jasmineLoweringComments, jasmine-lowering-comments, bool, false, Jasmine, "Insert comments containing previous IR instructions during lowering.") \
     macro(maxInlinableSize, max-inlinable-size, i32, 100, Jasmine, "Maximum nodes that a function can have and still be able to be inlined.") \
     macro(maxInliningDepth, max-inlining-depth, i32, 2, Jasmine, "Maximum recursion depth that jasmine can use when inlining calls.") \
     macro(neverSkipCleanup, never-skip-cleanup, bool, false, Jasmine, "Disable the fast path of the jasmine cleanup pass.") \

@@ -62,7 +62,7 @@ namespace clover {
                 return artifact;
             }
             bool doesntHave = false;
-            for (auto s : parent.segments) {
+            for (const auto& s : parent.segments) {
                 Symbol sym = compilation->sym(s);
                 directory = directory->directoryByName(sym);
                 if (directory == nullptr) {
@@ -103,7 +103,7 @@ namespace clover {
             if UNLIKELY(config::verboseSearchDirectories)
                 println("[FILE]\t - Searching for file at path ", buffer[{0, wippath.size()}]);
             if (info.kind == file::FILE) {
-                for (auto s : parent.segments)
+                for (const auto& s : parent.segments)
                     directory = directory->ensureDirectoryByName(compilation->sym(s));
                 foundDir = directory;
                 if UNLIKELY(config::verboseSearchDirectories)
@@ -137,7 +137,7 @@ namespace clover {
         Path path(virtualPath);
         Path parent = path.parent();
         auto* directory = compilation->root;
-        for (auto s : parent.segments) {
+        for (const auto& s : parent.segments) {
             assert(compilation == directory->compilation);
             Symbol sym = compilation->sym(s);
             directory = directory->ensureDirectoryByName(sym);

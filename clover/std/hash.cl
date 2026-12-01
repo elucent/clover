@@ -124,7 +124,7 @@ SetIterator(T) Set(T)*.iter(type T):
 bool SetIterator(T).done(type T):
     i == |set.buckets|
 
-T SetIterator(T).read(type T):
+T SetIterator(T).peek(type T):
     var result: uninit # TODO: Add a panic/exception.
     if i < |set.buckets|:
         result = set.entries[i]
@@ -221,8 +221,8 @@ MapIterator(K, V) Map(K, V)*.iter(type K, type V):
 bool MapIterator(K, V).done(type K, type V):
     return internal.done()
 
-(K, V) MapIterator(K, V).read(type K, type V):
-    var entry: internal.read()
+(K, V) MapIterator(K, V).peek(type K, type V):
+    var entry: internal.peek()
     (entry.key, entry.value)
 
 MapIterator(K, V) MapIterator(K, V).next(type K, type V):

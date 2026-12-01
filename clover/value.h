@@ -37,10 +37,10 @@ namespace clover {
             TypeIndex t;
             u64 bits;
         };
-        ptr_tuple<void*, Kind> kindAndPointer;
+        ptr_tuple<u8*, Kind> kindAndPointer;
 
         inline Object getObj() const {
-            return { (IndexedProps*)ptr, (KeyedProps*)kindAndPointer.getPtr() };
+            return { (IndexedProps*)ptr, (KeyedProps*)kindAndPointer.pointer() };
         }
 
         inline void setObj(Object obj) {
@@ -52,7 +52,7 @@ namespace clover {
             if (keyedProps() != obj.keys) {
                 ref(obj.keys);
                 deref(keyedProps());
-                kindAndPointer.setPtr(obj.keys);
+                kindAndPointer.setPtr((u8*)obj.keys);
             }
         }
 
@@ -65,11 +65,11 @@ namespace clover {
         }
 
         inline const KeyedProps* keyedProps() const {
-            return (const KeyedProps*)kindAndPointer.getPtr();
+            return (const KeyedProps*)kindAndPointer.pointer();
         }
 
         inline KeyedProps* keyedProps() {
-            return (KeyedProps*)kindAndPointer.getPtr();
+            return (KeyedProps*)kindAndPointer.pointer();
         }
 
         inline void refObj() {
@@ -86,17 +86,17 @@ namespace clover {
             bits = 0;
         }
 
-        inline Value(Object object): kindAndPointer(object.keys, Obj) {
+        inline Value(Object object): kindAndPointer((u8*)object.keys, Obj) {
             ptr = object.indices;
             refObj();
         }
 
         inline Kind kind() const {
-            return kindAndPointer.getExtra();
+            return kindAndPointer.tag();
         }
 
         inline void setKind(Kind kind) {
-            kindAndPointer.setExtra(kind);
+            kindAndPointer.setTag(kind);
         }
 
         inline bool isError() const {

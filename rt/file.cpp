@@ -211,8 +211,12 @@ namespace file {
             if ((os_stat.st_mode & S_IFMT) == S_IFREG) {
                 info.kind = Kind::FILE;
                 info.size = os_stat.st_size;
+                info.modified = (i64)os_stat.st_mtim.tv_sec * 1000 + os_stat.st_mtim.tv_nsec / 1000000;
+                info.created = (i64)os_stat.st_ctim.tv_sec * 1000 + os_stat.st_ctim.tv_nsec / 1000000;
             } else if ((os_stat.st_mode & S_IFMT) == S_IFDIR) {
                 info.kind = Kind::DIR;
+                info.modified = (i64)os_stat.st_mtim.tv_sec * 1000 + os_stat.st_mtim.tv_nsec / 1000000;
+                info.created = (i64)os_stat.st_ctim.tv_sec * 1000 + os_stat.st_ctim.tv_nsec / 1000000;
             }
         #else
             #error "Unimplemented syscall for platform: stat"
@@ -224,7 +228,7 @@ namespace file {
     FileInfo info(fd file) ASMLABEL("file.info");
     FileInfo info(fd file) {
         FileInfo info = {
-            0, Kind::NONE
+            0, Kind::NONE, 0, 0
         };
 
         #ifdef RT_LINUX
@@ -235,8 +239,12 @@ namespace file {
             if ((os_stat.st_mode & S_IFMT) == S_IFREG) {
                 info.kind = Kind::FILE;
                 info.size = os_stat.st_size;
+                info.modified = (i64)os_stat.st_mtim.tv_sec * 1000 + os_stat.st_mtim.tv_nsec / 1000000;
+                info.created = (i64)os_stat.st_ctim.tv_sec * 1000 + os_stat.st_ctim.tv_nsec / 1000000;
             } else if ((os_stat.st_mode & S_IFMT) == S_IFDIR) {
                 info.kind = Kind::DIR;
+                info.modified = (i64)os_stat.st_mtim.tv_sec * 1000 + os_stat.st_mtim.tv_nsec / 1000000;
+                info.created = (i64)os_stat.st_ctim.tv_sec * 1000 + os_stat.st_ctim.tv_nsec / 1000000;
             }
         #else
             #error "Unimplemented syscall for platform: stat"
@@ -258,10 +266,32 @@ namespace file {
         memory::copy(out.data(), buf64k, strlen);
         return out.take(strlen);
     }
+
+    const_slice<i8> readlink(slice<i8> out, const_slice<i8> path) ASMLABEL("file.readlink");
+    const_slice<i8> readlink(slice<i8> out, const_slice<i8> path) {
+        #ifdef RT_LINUX
+            memory::copy(buf64k, path.data(), path.size());
+            buf64k[path.size()] = 0;
+            auto result = ::readlink(buf64k, out.data(), out.size());
+            if (result == -1)
+                return path;
+            return { buf64k, result };
+        #else
+            #error "Unimplemented syscall for platform: readlink"
+        #endif
+    }
 }
 
 namespace dir {
-    using NativeDirent = dirent;
+    #ifdef RT_LINUX
+        struct NativeDirent {
+            i64 d_ino;
+            i64 d_off;
+            u16 d_reclen;
+            u8 d_type;
+            i8 d_name[0];
+        };
+    #endif
 
     constexpr u32 DIRENTS_PER_64K = 65536 / sizeof(NativeDirent);
 
@@ -286,26 +316,28 @@ namespace dir {
             #error "Unimplemented syscall for platform: mkdir"
         #endif
 
-        return map_new_fd(file::DIR, sysfd, path);
+        return sysfd;
     }
 
-    iword read(fd file, slice<entry> buf) ASMLABEL("dir.read");
-    iword read(fd file, slice<entry> buf) {
-        if (file < 0 || file >= MAX_FDS)
+    iword read(fd dfd, slice<entry> buf) ASMLABEL("dir.read");
+    iword read(fd dfd, slice<entry> buf) {
+        if (dfd < 0 || dfd >= MAX_FDS)
             return 0;
-        FileStorage* info = fd_table[file];
-        if (!info || info->meta.kind == file::NONE)
-            return 0;
-        slice<NativeDirent> dirents = { (NativeDirent*)buf64k, DIRENTS_PER_64K };
-        if (buf.size() < dirents.size())
-            dirents.length = buf.size();
 
         iword numRead;
         #ifdef RT_LINUX
-            numRead = getdents64(info->meta.sysfd, dirents.data(), dirents.size());
-            for (iword i = 0; i < numRead; i ++) {
-                file::Kind kind = file::NONE;
-                switch (dirents[i].d_type) {
+            u64 size = buf.size() * sizeof(NativeDirent);
+            if (size > 65536)
+                size = 65536;
+            numRead = getdents64(dfd, buf64k, size);
+            if (numRead < 0)
+                return -1;
+            iword offset = 0;
+            iword count = 0;
+            NativeDirent* entry = (NativeDirent*)buf64k;
+            while (offset < numRead) {
+                file::Kind kind;
+                switch (entry->d_type) {
                     case DT_DIR:
                         kind = file::DIR;
                         break;
@@ -319,13 +351,14 @@ namespace dir {
                         kind = file::NONE;
                         break;
                 }
-                buf[i] = dir::entry{ dirents[i].d_name, (i32)findc(dirents[i].d_name, '\0'), kind };
+                buf[count ++] = dir::entry{ entry->d_name, (i32)findc(entry->d_name, '\0'), kind };
+                offset += entry->d_reclen;
+                entry = (NativeDirent*)(buf64k + offset);
             }
+            return count;
         #else
             #error "Unimplemented syscall for platform: getdents"
         #endif
-
-        return numRead;
     }
 
     void remove(const_slice<i8> path) ASMLABEL("dir.remove");

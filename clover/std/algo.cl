@@ -38,8 +38,8 @@ Enumerator enumerate(iterable):
 Enumerator(T) Enumerator(T).iter(type T):
     this
 
-fun Enumerator(T).read(type T):
-    (count, internal.read())
+fun Enumerator(T).peek(type T):
+    (count, internal.peek())
 
 Enumerator(T) Enumerator(T).next(type T):
     Enumerator(T)(internal.next(), count + 1)

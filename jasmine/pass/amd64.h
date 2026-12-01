@@ -2,6 +2,8 @@
 #define JASMINE_PASS_AMD64_H
 
 #include "jasmine/pass.h"
+#include "asm/arch.h"
+#include "asm/arch/amd64.h"
 
 namespace jasmine::amd64 {
 
@@ -127,25 +129,25 @@ namespace jasmine::amd64 {
                     return STORE_FLOAT_OP;
                 return BINARY_INT_OP;
             case Opcode::GET_FIELD: {
-                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(node.opcode() == Opcode::SET_FIELD || node.opcode() == Opcode::STORE_FIELD ? 1 : 2))];
+                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(2))];
                 if (isFloat(fieldType))
                     return FLOAT_GET_FIELD_OP;
                 return INT_GET_FIELD_OP;
             }
             case Opcode::SET_FIELD: {
-                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(node.opcode() == Opcode::SET_FIELD || node.opcode() == Opcode::STORE_FIELD ? 1 : 2))];
+                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(1))];
                 if (isFloat(fieldType))
                     return FLOAT_SET_FIELD_OP;
                 return INT_SET_FIELD_OP;
             }
             case Opcode::LOAD_FIELD: {
-                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(node.opcode() == Opcode::SET_FIELD || node.opcode() == Opcode::STORE_FIELD ? 1 : 2))];
+                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(2))];
                 if (isFloat(fieldType))
                     return FLOAT_LOAD_FIELD_OP;
                 return INT_LOAD_FIELD_OP;
             }
             case Opcode::STORE_FIELD: {
-                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(node.opcode() == Opcode::SET_FIELD || node.opcode() == Opcode::STORE_FIELD ? 1 : 2))];
+                TypeIndex fieldType = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(1))];
                 if (isFloat(fieldType))
                     return FLOAT_STORE_FIELD_OP;
                 return INT_STORE_FIELD_OP;
@@ -170,6 +172,9 @@ namespace jasmine::amd64 {
                 return NULLARY_OP; // We dynamically figure this out based on ABI.
             case Opcode::RET:
                 return NULLARY_OP; // Ditto.
+            case Opcode::PACK_FIELDS:
+            case Opcode::UNPACK_FIELDS:
+                return NULLARY_OP; // These are generated as part of supporting the ABI, we assume they're precolored.
             case Opcode::NOP:
             case Opcode::BR:
             case Opcode::PUSH:
@@ -229,6 +234,8 @@ namespace jasmine::amd64 {
                         operandType = fn.typeContext()[operandType].fields()[fn.intValueOf(node.operand(2))];
                 }
                 Operand operand = node.operand(i);
+                if (operand.kind == Operand::Sizeof)
+                    node.operands()[i] = fn.intConst(ctx.targetSpecificPasses->repr(operand.type).size());
                 if (operand.kind == Operand::IntConst && !(AllowImm64Mask & 1ull << (u32)node.opcode()) && !fitsSigned<32>(fn.intValueOf(operand))) {
                     Operand dst = fn.variableWithType(operandType);
                     addToInsertion(fn.addNode(Opcode::MOV, operandType, dst, operand));
@@ -431,7 +438,7 @@ namespace jasmine::amd64 {
             case Opcode::GET_FIELD: {
                 auto field = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(2))];
                 if (auto t = canMoveWithRegister(field))
-                    node.setType(*t);
+                    break;
                 else {
                     auto dst = fn.variableWithType(PTR), src = fn.variableWithType(PTR);
                     addToInsertion(fn.addNode(Opcode::ADDR, PTR, dst, node.operand(0)));
@@ -445,7 +452,7 @@ namespace jasmine::amd64 {
                 auto field = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(1))];
                 if (auto t = canMoveWithRegister(field)) {
                     fixImmediates();
-                    node.setType(*t);
+                    break;
                 } else {
                     auto dst = fn.variableWithType(PTR), src = fn.variableWithType(PTR);
                     addToInsertion(fn.addNode(Opcode::ADDR, PTR, src, node.operand(2)));
@@ -459,7 +466,7 @@ namespace jasmine::amd64 {
                 fixLabel(1);
                 auto field = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(2))];
                 if (auto t = canMoveWithRegister(field))
-                    node.setType(*t);
+                    break;
                 else {
                     auto dst = fn.variableWithType(PTR);
                     addToInsertion(fn.addNode(Opcode::ADDR, PTR, dst, node.operand(0)));
@@ -479,7 +486,7 @@ namespace jasmine::amd64 {
                 auto field = fn.typeContext()[node.type()].fields()[fn.intValueOf(node.operand(1))];
                 if (auto t = canMoveWithRegister(field)) {
                     fixImmediates();
-                    node.setType(*t);
+                    break;
                 } else {
                     auto src = fn.variableWithType(PTR);
                     addToInsertion(fn.addNode(Opcode::ADDR, PTR, src, node.operand(2)));
@@ -495,21 +502,130 @@ namespace jasmine::amd64 {
                 break;
             }
             case Opcode::GET_INDEX:
-                if (auto t = canMoveWithRegister(node.type())) {
-
+                fixImmediates();
+                if (auto t = canMoveWithRegister(node.type()))
+                    node.setType(*t);
+                else {
+                    auto idx = fn.variableWithType(U64);
+                    addToInsertion(fn.addNode(Opcode::MUL, U64, idx, node.operand(3), fn.intConst(ctx.targetSpecificPasses->repr(node.type()).size())));
+                    auto src = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::ADDR_INDEX, I8, src, node.operand(1), fn.typeOperand(U64), idx));
+                    auto dst = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::ADDR, PTR, dst, node.operand(0)));
+                    addMemcpy(dst, src, ctx.targetSpecificPasses->repr(node.type()));
+                    node.nopify();
                 }
                 break;
             case Opcode::SET_INDEX:
+                fixImmediates();
+                if (auto t = canMoveWithRegister(node.type()))
+                    node.setType(*t);
+                else {
+                    auto idx = fn.variableWithType(U64);
+                    addToInsertion(fn.addNode(Opcode::MUL, U64, idx, node.operand(2), fn.intConst(ctx.targetSpecificPasses->repr(node.type()).size())));
+                    auto src = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::ADDR, PTR, src, node.operand(3)));
+                    auto dst = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::ADDR_INDEX, I8, dst, node.operand(0), fn.typeOperand(U64), idx));
+                    addMemcpy(dst, src, ctx.targetSpecificPasses->repr(node.type()));
+                    node.nopify();
+                }
                 break;
             case Opcode::LOAD_INDEX:
+                fixImmediates();
+                fixLabel(1);
+                if (auto t = canMoveWithRegister(node.type()))
+                    node.setType(*t);
+                else {
+                    auto idx = fn.variableWithType(U64);
+                    addToInsertion(fn.addNode(Opcode::MUL, U64, idx, node.operand(3), fn.intConst(ctx.targetSpecificPasses->repr(node.type()).size())));
+                    auto src = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::OFFSET_INDEX, I8, src, node.operand(1), fn.typeOperand(U64), idx));
+                    auto dst = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::ADDR, PTR, dst, node.operand(0)));
+                    addMemcpy(dst, src, ctx.targetSpecificPasses->repr(node.type()));
+                    node.nopify();
+                }
                 break;
             case Opcode::STORE_INDEX:
+                fixImmediates();
+                fixLabel(0);
+                if (auto t = canMoveWithRegister(node.type()))
+                    node.setType(*t);
+                else {
+                    auto idx = fn.variableWithType(U64);
+                    addToInsertion(fn.addNode(Opcode::MUL, U64, idx, node.operand(2), fn.intConst(ctx.targetSpecificPasses->repr(node.type()).size())));
+                    auto src = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::ADDR, PTR, src, node.operand(3)));
+                    auto dst = fn.variableWithType(PTR);
+                    addToInsertion(fn.addNode(Opcode::OFFSET_INDEX, I8, dst, node.operand(0), fn.typeOperand(U64), idx));
+                    addMemcpy(dst, src, ctx.targetSpecificPasses->repr(node.type()));
+                    node.nopify();
+                }
                 break;
             case Opcode::CALL:
             case Opcode::CALL_VOID:
-            case Opcode::RET:
+            case Opcode::RET: {
                 fixImmediates();
+                auto alloc = ctx.callConv->returnValue;
+                if (isScalar(fn, node.type())) {
+                    auto dst = fn.variableWithType(node.type());
+                    ctx.precolors.precolor(dst.var, alloc);
+                    addToInsertion(fn.addNode(Opcode::MOV, node.type(), dst, node.operand(0)));
+                    node.setArity(0);
+                } else {
+                    const auto& type = fn.typeContext()[node.type()];
+                    if (alloc.kind == Operand::Reg || alloc.kind == Operand::RegPair) {
+                        u32 accSize = 0;
+                        u32 i = 0;
+                        bool allFloat = true;
+                        u32 memberCount = type.kind() == CompoundType::STRUCT ? type.fields().size() : type.length();
+                        for (; i < memberCount; i ++) {
+                            auto member = type.kind() == CompoundType::STRUCT ? type.fields()[i] : type.elementType();
+                            if (!isFloat(member))
+                                allFloat = false;
+                            auto repr = ctx.targetSpecificPasses->repr(member);
+                            u32 newSize = roundUpToNearest(accSize, repr.alignment()) + repr.size();
+                            if (newSize > 8)
+                                break;
+                            accSize = newSize;
+                        }
+                        assert(i == memberCount || alloc.kind == Operand::RegPair);
+                        if (alloc.kind == Operand::Reg) {
+                            auto type = AMD64Assembler::is_fp(alloc.reg) ? F64 : U64;
+                            auto dst = fn.variableWithType(type);
+                            ctx.precolors.precolor(dst.var, alloc);
+                            vec<Operand> fields;
+                            for (u32 j = 0; j < i; j ++)
+                                fields.push(fn.intConst(j));
+                            addToInsertion(fn.addNode(Opcode::PACK_FIELDS, type, dst, fn.typeOperand(node.type()), node.operand(0), fields));
+                            node.setArity(0);
+                        } else {
+                            auto atype = AMD64Assembler::is_fp(alloc.ra) ? F64 : U64;
+                            auto ra = fn.variableWithType(atype);
+                            ctx.precolors.precolor(ra.var, alloc);
+                            vec<Operand> fields;
+                            for (u32 j = 0; j < i; j ++)
+                                fields.push(fn.intConst(j));
+                            addToInsertion(fn.addNode(Opcode::PACK_FIELDS, atype, ra, fn.typeOperand(node.type()), node.operand(0), fields));
+                            fields.clear();
+                            for (u32 j = i; j < memberCount; j ++)
+                                fields.push(fn.intConst(j));
+                            auto btype = AMD64Assembler::is_fp(alloc.rb) ? F64 : U64;
+                            auto rb = fn.variableWithType(btype);
+                            addToInsertion(fn.addNode(Opcode::PACK_FIELDS, btype, rb, fn.typeOperand(node.type()), node.operand(0), fields));
+                            node.setArity(0);
+                        }
+                    } else {
+                        auto dst = fn.variableWithType(PTR);
+                        addToInsertion(fn.addNode(Opcode::OFFSET_INDEX, U8, dst, fn.reg(alloc.base), fn.intConst(alloc.offset)));
+                        auto src = fn.variableWithType(PTR);
+                        addToInsertion(fn.addNode(Opcode::ADDR, PTR, src, node.operand(0)));
+                        addMemcpy(dst, src, ctx.targetSpecificPasses->repr(node.type()));
+                    }
+                }
                 break;
+            }
             case Opcode::NOP:
             case Opcode::BR:
             case Opcode::PUSH:
@@ -517,6 +633,8 @@ namespace jasmine::amd64 {
             case Opcode::VAR:
             case Opcode::TRAP:
             case Opcode::COMMENT:
+            case Opcode::PACK_FIELDS:
+            case Opcode::UNPACK_FIELDS:
                 break;
         }
     }

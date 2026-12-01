@@ -546,11 +546,11 @@ namespace jasmine {
         JASMINE_PASS(LOWERING);
         ctx.did(LOWER);
 
+        ctx.targetSpecificPasses->placeCall(fn, fn.functionType(), *ctx.callConv);
         for (Block block : fn.blocks()) for (u32 i = 0; i < block.nodeIndices().size(); i ++) {
             Node n = block.node(i);
             lower(ctx, fn, block, i, n);
         }
-
         fn.executeInsertions();
     }
 
@@ -611,6 +611,13 @@ namespace jasmine {
 
         bool hasPins = ctx.has(PINS) && ctx.pins->count();
         const Pins* pins = hasPins ? &ctx.pins.get() : nullptr;
+
+        vec<Symbol> nodeSymbols;
+        if UNLIKELY(config::jasmineLoweringComments) {
+            nodeSymbols.expandTo(fn.nodeList.size(), -1);
+            for (Block b : fn.blocks()) for (Node n : fn.nodes()) if (n.opcode() != Opcode::COMMENT)
+                nodeSymbols[n.index()] = fn.syms()[tostring(n)];
+        }
 
         if (allocations.allocationMode == AllocationResult::AllocateVariables) {
             for (Block block : fn.blocks()) for (Node node : block.nodes()) {
@@ -862,6 +869,10 @@ namespace jasmine {
             auto pointerRepr = repr(PTR);
 
             for (Node n : old.nodes()) {
+                if UNLIKELY(config::jasmineLoweringComments) {
+                    if (nodeSymbols[n.index()] >= 0)
+                        b.addNode(fn.addNode(Opcode::COMMENT, TypeKind::VOID, fn.stringOperand(nodeSymbols[n.index()])));
+                }
                 vec<Operand> operands;
                 for (Operand o : n.operands()) {
                     if UNLIKELY(o.kind == Operand::Sizeof)

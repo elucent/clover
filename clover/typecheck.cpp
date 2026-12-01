@@ -2255,7 +2255,22 @@ namespace clover {
                 return RefineSuccess;
 
             case ASTKind::VarDecl:
-                unifyOrDereference(pattern.type(), input, pattern);
+                // This is a little funky. In most patterns, we do "reverse"
+                // unification, so a Cons(x, xs) pattern will unify onto a
+                // List input for instance. But this doesn't actually model
+                // the dataflow, since the input is really flowing into the
+                // pattern variables, which can lead to issues where pattern
+                // variables aren't refined sufficiently. So, we do "normal"
+                // unification direction for any bare pattern variables, but
+                // keep the "reverse" unification if the type is explicitly
+                // specified. In the case that the type is explicitly specified
+                // the variable's type should already be known, so the
+                // unification is only for the input's benefit anyway.
+
+                if (pattern.child(0).missing())
+                    unifyOrDereference(input, pattern.type(), pattern);
+                else
+                    unifyOrDereference(pattern.type(), input, pattern);
                 return RefineSuccess;
 
             case ASTKind::Splat:

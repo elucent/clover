@@ -27,6 +27,8 @@ T* lookup(const i8* name, JasmineExecutable exec) {
     FOR_EACH_UINT(macro, __VA_ARGS__) \
     FOR_EACH_FLOAT(macro, __VA_ARGS__)
 
+constexpr f64 EPSILON = 0.00001;
+
 struct Substitutions {
     map<const_slice<i8>, const_slice<i8>> substitutions;
 
@@ -1120,15 +1122,15 @@ $T pow_eq($T x, $T p):
     auto pow = lookup<type(type, type)>("pow", exec);
     auto pow_eq = lookup<type(type, type)>("pow_eq", exec);
 
-    ASSERT_FLOAT_EQUAL(square(2.0), 4.0);
-    ASSERT_FLOAT_EQUAL(square(9.0), 81.0);
-    ASSERT_FLOAT_EQUAL(square(0.5), 0.25);
+    ASSERT_FLOAT_EQUAL(square(2.0), 4.0, EPSILON);
+    ASSERT_FLOAT_EQUAL(square(9.0), 81.0, EPSILON);
+    ASSERT_FLOAT_EQUAL(square(0.5), 0.25, EPSILON);
 
-    ASSERT_FLOAT_EQUAL(pow(3.0, 3.0), 27.0);
-    ASSERT_FLOAT_EQUAL(pow(144.0, 0.5), 12.0);
+    ASSERT_FLOAT_EQUAL(pow(3.0, 3.0), 27.0, EPSILON);
+    ASSERT_FLOAT_EQUAL(pow(144.0, 0.5), 12.0, EPSILON);
 
-    ASSERT_FLOAT_EQUAL(pow_eq(144.0, 0.5), 12.0);
-    ASSERT_FLOAT_EQUAL(pow_eq(3.0, 3.0), 27.0);
+    ASSERT_FLOAT_EQUAL(pow_eq(144.0, 0.5), 12.0, EPSILON);
+    ASSERT_FLOAT_EQUAL(pow_eq(3.0, 3.0), 27.0, EPSILON);
 )
 
 FOR_EACH_INT(DEFINE_TEST, codegen_new,
@@ -1711,6 +1713,8 @@ void histogram(i32[] nums, i32[] buckets):
         numbers[80 + i] = i;
 
     array<i32, 8> h;
+    for (u32 i = 0; i < 8; i ++)
+        h[i] = 0;
     histogram(numbers, h);
 
     ASSERT_EQUAL(h[0], 20);
@@ -2191,10 +2195,10 @@ type Range:
 fun iter(Range range): range
 fun next(Range range): Range(range.low + 1, range.high)
 fun done(Range range): range.low == range.high
-fun read(Range range): range.low
+fun peek(Range range): range.low
 
 fun range(xs):
-    var min: xs.read(), max: min
+    var min: xs.peek(), max: min
     for i in xs:
         min = i if i < min
         max = i if i > max

@@ -103,9 +103,13 @@ namespace jasmine {
         macro(CALL_VOID, call_void) \
         macro(RET, ret) \
         \
+        /* Bit packing/unpacking operations (used in ABI). */ \
+        macro(PACK_FIELDS, pack_fields) /* pack_fields inttype dst, structtype struct fields... */ \
+        macro(UNPACK_FIELDS, unpack_fields) /* unpack_fields structtype dst, fields..., inttype src */ \
+        \
         /* Misc. */ \
         macro(TRAP, trap) \
-        macro(COMMENT, comment)
+        macro(COMMENT, comment) \
 
     #define DEFINE_ENUM_CASE(upper, ...) upper,
     enum class Opcode : i8 {
@@ -886,6 +890,11 @@ namespace jasmine {
             return 0;
         }
 
+        template<u32 N, typename... Args>
+        inline i32 computeArity(const vec<Operand, N>& operands, const Args&... args) {
+            return operands.size() + computeArity(args...);
+        }
+
         template<typename... Args>
         inline i32 computeArity(const const_slice<Operand>& operands, const Args&... args) {
             return operands.size() + computeArity(args...);
@@ -897,6 +906,13 @@ namespace jasmine {
         }
 
         inline void addOperands() {}
+
+        template<u32 N, typename... Args>
+        inline void addOperands(const vec<Operand, N>& operands, const Args&... args) {
+            for (Operand operand : operands)
+                nodeWords.push({ .operand = operand });
+            addOperands(args...);
+        }
 
         template<typename... Args>
         inline void addOperands(const const_slice<Operand>& operands, const Args&... args) {

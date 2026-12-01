@@ -255,7 +255,7 @@ namespace clover {
         }
 
         template<typename StringLike>
-        inline Symbol sym(StringLike str) {
+        inline Symbol sym(const StringLike& str) {
             return symbols[str];
         }
 
@@ -450,7 +450,7 @@ namespace clover {
         macro(BuiltinF64, "f64") \
         macro(MethodIter, "iter") \
         macro(MethodDone, "done") \
-        macro(MethodRead, "read") \
+        macro(MethodPeek, "peek") \
         macro(MethodNext, "next") \
         macro(MethodGet, "get") \
         macro(MethodSet, "set") \

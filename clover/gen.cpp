@@ -3,6 +3,7 @@
 #include "clover/jitruntime.h"
 #include "clover/limits.h"
 #include "clover/typecheck.h"
+#include "util/str.h"
 #include "jasmine/capi.h"
 #include "jasmine/mod.h"
 
@@ -465,6 +466,18 @@ namespace clover {
             jasmine_define_data(output, jasmine_make_array_type(output, JASMINE_TYPE_I8, str.size()), name.data(), name.size(), jasmine_i8_array_value(output, (const int8_t*)str.data(), str.size()));
             strings.put(string, module->sym(name));
             return dataref(name);
+        }
+
+        JasmineValue stringRefValue(Symbol string) {
+            auto it = strings.find(string);
+            if (it != strings.end())
+                return datarefValue(module->str(it->value));
+            auto str = module->str(string);
+            i8 buffer[64];
+            auto name = prints({ buffer, 64 }, ".str.", module->compilation->staticDataEntries ++);
+            jasmine_define_data(output, jasmine_make_array_type(output, JASMINE_TYPE_I8, str.size()), name.data(), name.size(), jasmine_i8_array_value(output, (const int8_t*)str.data(), str.size()));
+            strings.put(string, module->sym(name));
+            return datarefValue(name);
         }
 
         map<Symbol, Symbol> strings;
@@ -2689,25 +2702,23 @@ namespace clover {
             }
             case ASTKind::String: {
                 auto text = init.module->str(init.stringConst());
-                JasmineValue value = jasmine_i8_array_value(genCtx.output, (const int8_t*)text.data(), text.size());
+                JasmineValue value;
                 if (destType.isSlice()) {
-                    array<i8, 64> buf;
-                    auto name = prints(buf, ".array ", genCtx.nextAnonArrayId(), '.');
-                    jasmine_define_static(genCtx.output, jasmine_make_array_type(genCtx.output, JASMINE_TYPE_I8, init.arity()), name.data(), name.size(), value);
                     array<JasmineValue, 2> values;
-                    values[0] = jasmine_static_ref_value(genCtx.output, name.data(), name.size());
+                    values[0] = genCtx.stringRefValue(init.stringConst());
                     values[1] = jasmine_integer_value(genCtx.output, genCtx.sizeType(), text.size());
                     value = jasmine_struct_value(genCtx.output, genCtx.lower(destType), values.begin(), values.size());
-                }
+                } else
+                    value = jasmine_i8_array_value(genCtx.output, (const int8_t*)text.data(), text.size());
                 return value;
             }
 
             case ASTKind::List: {
                 Type elementType;
                 if (destType.isSlice())
-                    elementType = destType.asSlice().elementType();
+                    elementType = expand(destType.asSlice().elementType());
                 else
-                    elementType = destType.asArray().elementType();
+                    elementType = expand(destType.asArray().elementType());
                 Module* module = init.module;
                 JasmineValue value;
                 if (elementType == module->i8Type() || elementType == module->u8Type())
@@ -3724,12 +3735,54 @@ namespace clover {
         }
     };
 
+    void mangleNamesInNamespace(Module* module, Namespace* ns) {
+        for (Scope* scope : ns->constituentScopes) if (scope->isGlobal()) {
+            println("    - Visiting scope ", hex(scope));
+            vec<i8> prefix;
+            auto vr = vec_ref(prefix);
+            Scope* iter = scope;
+            vec<Namespace*> parentNamespaces;
+            while (iter && iter->hasNamespaceParent) {
+                if (iter->kind == Scope::Kind::Namespace)
+                    parentNamespaces.push(iter->module->namespaces[iter->ns]);
+                iter = iter->parent;
+            }
+            for (i64 i = i64(parentNamespaces.size()) - 1; i >= 0; i --)
+                vr = format(vr, module->str(parentNamespaces[i]->name()), '.');
+            println("       - Prefix is ", prefix);
+
+            for (const auto& [k, v] : scope->entries) if (scope->module->globals[v].kind == VariableKind::Variable) {
+                scope->module->globals[v].name = module->sym(tostring(prefix, module->str(k)));
+                println("       - Adapting global with basename ", module->str(k), " (", v, ") to ", module->str(scope->module->globals[v].name));
+            }
+        }
+        for (Namespace* parent : ns->parents) if (parent->node == ns->node)
+            mangleNamesInNamespace(module, parent);
+    }
+
     NOINLINE Artifact* generateJasmine(Artifact* artifact, u32 optimizationLevel) {
         assert(artifact->kind == ArtifactKind::FinalizedAST);
 
         Module* module = artifact->as<Module>();
         auto artifactName = module->str(artifact->name);
         JasmineModule output = jasmine_create_module(artifactName.data(), artifactName.size());
+
+        for (auto i : indices(module->globals)) {
+            if (module->globals[i].kind == VariableKind::Variable && module->globalParentNamespaces[i]) {
+                auto node = module->globalParentNamespaces[i];
+                vec<NamespaceTree*> parentNodes;
+                while (node) {
+                    parentNodes.push(node);
+                    node = node->parent;
+                }
+                vec<i8> mangled;
+                auto vr = vec_ref(mangled);
+                for (i64 i = i64(parentNodes.size()) - 1; i >= 0; i --)
+                    vr = format(vr, module->str(parentNodes[i]->name), '.');
+                vr = format(vr, module->str(module->globals[i].name));
+                module->globals[i].name = module->sym(mangled);
+            }
+        }
 
         auto& topLevels = module->compilation->topLevels;
         i8 buffer[64];

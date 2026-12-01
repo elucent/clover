@@ -17,6 +17,14 @@ namespace jasmine {
         dataDefs.put(sym, word);
     }
 
+    const_slice<i8> ValueTable::moduleName() const {
+        return mod->syms[mod->name];
+    }
+
+    const_slice<i8> ValueTable::str(Symbol sym) const {
+        return mod->syms[sym];
+    }
+
     template<typename T>
     constexpr bool isSpecialized() { return true; }
 

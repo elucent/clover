@@ -143,6 +143,7 @@ namespace file {
     struct FileInfo {
         u32 size;
         Kind kind : 8;
+        i64 created, modified;
     };
 
     /*
@@ -167,6 +168,16 @@ namespace file {
      * written.
      */
     extern slice<i8> cwd(slice<i8> output) ASMLABEL("file.cwd");
+
+    /*
+     * file.readlink()
+     *
+     * Reads the symbolic link at path and writes its value into the provided
+     * output buffer. Returns the subslice of the output buffer that was
+     * written if the path was a symbolic link, or the original path if it
+     * wasn't.
+     */
+    extern const_slice<i8> readlink(slice<i8> output, const_slice<i8> path) ASMLABEL("file.readlink");
 
     /*
      * The below are currently deprecated. They require the runtime to do too

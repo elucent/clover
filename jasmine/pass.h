@@ -237,10 +237,20 @@ namespace jasmine {
         }
     };
 
+    struct CachedCall {
+        tinyvec<Operand, 5> parameters;
+        Operand returnValue;
+
+        inline void clear() {
+            parameters.clear();
+        }
+    };
+
     struct TargetSpecificPassInterface {
         virtual i32 offset(Function& fn, TypeIndex aggregate, i32 field) const = 0;
         virtual MaybePair<ASMVal> placeParameter(Function& fn, TypeIndex type, void* state) const = 0;
         virtual MaybePair<ASMVal> placeReturnValue(Function& fn, TypeIndex type, void* state) const = 0;
+        virtual void placeCall(Function& fn, TypeIndex type, CachedCall& call) const = 0;
         virtual Repr repr(TypeIndex type) const = 0;
         virtual void computeClobbers(PassContext& ctx, Function& fn) = 0;
         virtual void lowerTypes(Module* mod) = 0;
@@ -269,6 +279,7 @@ namespace jasmine {
         virtual i32 offset(Function& fn, TypeIndex aggregate, i32 field) const override;
         virtual MaybePair<ASMVal> placeParameter(Function& fn, TypeIndex type, void* state) const override;
         virtual MaybePair<ASMVal> placeReturnValue(Function& fn, TypeIndex type, void* state) const override;
+        virtual void placeCall(Function& fn, TypeIndex type, CachedCall& call) const override;
         virtual Repr repr(TypeIndex type) const override;
         virtual void computeClobbers(PassContext& ctx, Function& fn) override;
         virtual void lowerTypes(Module* mod) override;
@@ -815,9 +826,7 @@ namespace jasmine {
         }
     };
 
-    struct CallSite {
-        vec<Operand, 6> parameters;
-        Operand returnValue;
+    struct CallSite : public CachedCall {
         NodeIndex node;
         RegSet liveAcross;
     };
@@ -844,6 +853,31 @@ namespace jasmine {
 
         inline u8 fpCount() const {
             return packed >> 4;
+        }
+    };
+
+    struct Precolors {
+        struct Precolor {
+            i32 var;
+            Operand alloc;
+        };
+        biasedset<256> hasPrecolor;
+        vec<Precolor> precolors;
+
+        inline void precolor(i32 var, Operand alloc) {
+            assert(var >= 0);
+            precolors.push({ var, alloc });
+            hasPrecolor.on(var);
+        }
+
+        inline bool isPrecolored(i32 var) const {
+            assert(var >= 0);
+            return hasPrecolor[var];
+        }
+
+        inline void clear() {
+            hasPrecolor = biasedset<256>();
+            precolors.clear();
         }
     };
 
@@ -879,9 +913,11 @@ namespace jasmine {
         PassBound<ScratchCounts, IRTrait::CLOBBERS> scratchesPerNode;
         PassBound<CallList, IRTrait::CLOBBERS> callInsns;
         PassBound<CallSites, IRTrait::CLOBBERS> callSites;
+        PassBound<CachedCall, IRTrait::LOWER> callConv;
         PassBound<AllocationResult, IRTrait::ALLOCATE> allocations;
         using BlockFrequency = vec<u8>;
         PassBound<BlockFrequency, IRTrait::FREQUENCY> blockFrequency;
+        Precolors precolors;
         u32 passCount = 0;
         void* cachedRegalloc = nullptr;
         bool rulesInited = false;
@@ -904,6 +940,7 @@ namespace jasmine {
             scratchesPerNode(this),
             callInsns(this),
             callSites(this),
+            callConv(this),
             allocations(this),
             blockFrequency(this) {}
 
@@ -950,12 +987,14 @@ namespace jasmine {
             scratchesPerNode.clear();
             callInsns.clear();
             callSites.clear();
+            callConv.clear();
             interference.clear();
             edgeInterference.clear();
             containment.clear();
             blockFrequency.clear();
             allocations.clear();
             pins.clear();
+            precolors.clear();
         }
 
         inline bool errored() const {
