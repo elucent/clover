@@ -3519,13 +3519,11 @@ namespace clover {
         if (count() != other.count())
             return false;
         for (u32 i = 0; i < count(); i ++) {
-            // We use all 32 bits of the first field word, so we can compare them directly.
-            auto ourFirst = nthWord(1 + i * 2), theirFirst = other.nthWord(1 + i * 2);
-            if (ourFirst.bits != theirFirst.bits)
-                return false;
-            if (ourFirst.hasName && nthWord(2 + i * 2).name != other.nthWord(2 + i * 2).name)
-                return false;
             if (fieldType(i) != other.fieldType(i))
+                return false;
+            if (fieldHasName(i) != other.fieldHasName(i))
+                return false;
+            if (fieldHasName(i) && fieldName(i) != other.fieldName(i))
                 return false;
         }
         return true;
