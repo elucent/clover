@@ -2630,7 +2630,7 @@ namespace clover {
         TypeSystem* types = returnType.types;
         u32 rank = 0;
         u32 arity = funcType.parameterCount();
-        u32 value = min<u32>(arity, 2); // This is what we'll use to rank overloads. It's arity + 1 so that if arity == 1, we can distinguish priority levels.
+        u32 value = min<u32>(arity + 1, 2); // This is what we'll use to rank overloads. It's arity + 1 so that if arity == 1, we can distinguish priority levels.
         if (!canUnify(funcType.returnType(), returnType, ast))
             return -1;
         if (expand(funcType.returnType()) == expand(returnType) && !overload->isGeneric)
