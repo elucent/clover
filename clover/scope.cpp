@@ -380,7 +380,6 @@ namespace clover {
         if (existing) {
             Module* otherModule = existing.scope->module;
             const auto& info = existing.info();
-            NamespaceTree* oldNode = otherModule->namespaces[info.namespaceIndex]->node;
             if (info.kind == VariableKind::Namespace && otherModule->namespaces[info.namespaceIndex]->node == newNode) {
                 // This is the same namespace, which already exists in our
                 // scope. We want to add this as a parent to our new namespace too.
@@ -1139,7 +1138,7 @@ namespace clover {
                 for (const auto& [k, v] : topLevelScope->entries) {
                     VariableInfo info = otherModule->globals[v];
                     if (info.kind == VariableKind::Namespace) {
-                        Namespace* ns = otherModule->namespaces[info.functionIndex];
+                        Namespace* ns = otherModule->namespaces[info.namespaceIndex];
                         defineNamespace(scope, nullptr, ns, ast);
                     } else if (info.kind == VariableKind::Function) {
                         Function* function = otherModule->functions[info.functionIndex];
