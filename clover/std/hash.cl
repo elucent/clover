@@ -236,7 +236,7 @@ MapIterator(K, V) MapIterator(K, V).next(type K, type V):
 u64 hash(i8[] str):
 	const m: 0xc6a4a7935bd1e995
 	const r: 47
-	u64 h: 7576351903513440497 ^ |str| * m
+	u64 h: 0x69249bea3e45f0f1 ^ |str| * m
     u64 suffix: |str| % 8
 
     u64[] words: str as u64[]

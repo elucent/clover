@@ -741,6 +741,16 @@ TEST(parse_method_decl) {
     ASSERT_SAME_PARSE("fun Foo.Bar*(i32).baz(type T, i32 x): x", "(fun missing (get_field (fun_type (ptr_type (get_field Foo Bar)) i32) baz) (tuple (alias T missing missing) (var i32 x missing)) missing x)");
 }
 
+TEST(parse_postfix_if_before_else) {
+    ASSERT_SAME_PARSE(R"(
+while true:
+    if true:
+        print(x) if x != 0
+    else:
+        42
+)", "(while true (do (if_else true (do (if (!= x 0) (call print x))) (do 42))))");
+}
+
 TEST(parse_bad_escape_sequence) {
     EXPECT_ERRORS;
 

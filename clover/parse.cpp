@@ -40,13 +40,13 @@ namespace clover {
         // skip enough, we'll see spurious dedents floating around and get
         // parse errors. If we don't have enough dedents after, that means the
         // line after the parenthetical is spuriously indented.
-        u32 dedentsToIgnore;
+        u32 dedentsToIgnore = 0;
 
         // If we finish parsing some enclosed sequence, and have ignorable
         // dedents left over, that implies that we actually have an indent - we
         // didn't return to the previous column. Until we work through these,
         // we return fake new indent tokens.
-        u32 impliedIndents;
+        u32 impliedIndents = 0;
 
         // How many __iterN variables are in use at the moment. Kind of a hack,
         // probably all for loop parsing should be replaced.
@@ -113,7 +113,7 @@ namespace clover {
                 while (offset < tokens.size() && tokens[offset].token.symbol < 64ull && (1ull << tokens[offset].token.symbol & SkipIfEnclosedMask)) {
                     if (tokens[offset].token == WhitespaceIndent)
                         dedentsToIgnore ++;
-                    else if (tokens[offset].token == WhitespaceDedent)
+                    else if (dedentsToIgnore && tokens[offset].token == WhitespaceDedent)
                         dedentsToIgnore --;
                     offset ++;
                 }
@@ -1191,6 +1191,8 @@ namespace clover {
 
         if (op.token == KeywordIf) {
             while (nextOp.token != KeywordElse) {
+                if (visitor.peek().token == WhitespaceNewline)
+                    goto parseBinary_ifBail;
                 if (!isBinaryOperator(nextOp.token))
                     goto parseBinary_ifBail;
                 if (precedenceOf(nextOp.token) > precedenceOf(op.token)) {
@@ -1204,6 +1206,8 @@ namespace clover {
                 } else
                     goto parseBinary_ifBail; // If we see a lower-precedence operator than if, we should have already seen an else.
             }
+            if (visitor.peek2().token == PunctuatorColon)
+                goto parseBinary_ifBail;
             goto parseBinary_ifSuccess;
         parseBinary_ifBail:
             // Because of the nasty situation where `if` can be used as either a ternary expression,
