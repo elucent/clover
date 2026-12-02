@@ -243,7 +243,8 @@ namespace clover {
         | 1ull << u64(ASTKind::Unsigned)
         | 1ull << u64(ASTKind::Float)
         | 1ull << u64(ASTKind::Char)
-        | 1ull << u64(ASTKind::Bool);
+        | 1ull << u64(ASTKind::Bool)
+        | 1ull << u64(ASTKind::String);
 
     Type naturalType(AST ast) {
         Module* module = ast.module;
@@ -258,6 +259,8 @@ namespace clover {
                 return module->charType();
             case ASTKind::Bool:
                 return module->boolType();
+            case ASTKind::String:
+                return module->arrayType(module->i8Type(), (u32)module->str(ast.stringConst()).size());
             default:
                 unreachable("Invalid AST node ", ast, " to compute late natural type.");
         }

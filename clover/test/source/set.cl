@@ -71,7 +71,7 @@ var ints: makeset([])
 ints.insert(i) for i < 100
 
 var containsAll: true
-containsAll = false if not ints.contains(i) for i < 100
+containsAll = false if i not in ints for i < 100
 test.log(containsAll) # true
 
 ints.remove(i) for i < 100 if i % 2 == 0
