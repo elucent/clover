@@ -2164,8 +2164,6 @@ namespace clover {
                 body = parseStatement(module, visitor);
         }
 
-        visitor.iterationVars = prevBindings;
-
         vec<IndexedAST> seq;
 
         // First, we set up all our iterators.
@@ -2189,7 +2187,7 @@ namespace clover {
                     init = module->addInitial(ASTKind::Sub, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
                 seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), init));
                 binding.high = seq.back().child(1).asOperand();
-                name = prints(buffer, "__end", i);
+                name = prints(buffer, "__end", prevBindings + i);
                 seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos)));
                 binding.low = seq.back().child(1).asOperand();
                 break;
@@ -2202,7 +2200,7 @@ namespace clover {
                     init = module->addInitial(ASTKind::Add, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
                 seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), init));
                 binding.low = seq.back().child(1).asOperand();
-                name = prints(buffer, "__end", i);
+                name = prints(buffer, "__end", prevBindings + i);
                 seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), module->fromOperand(binding.high).reconstituteOrigin(binding.highPos)));
                 binding.high = seq.back().child(1).asOperand();
                 break;
