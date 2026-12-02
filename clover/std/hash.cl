@@ -1,5 +1,3 @@
-use std/debug
-
 #######
 # Set #
 #######
@@ -107,7 +105,7 @@ void Set(T)*.remove(type T, T key):
         var bucket: buckets[i]
         return if bucket is Empty
         if bucket is Filled and entries[i].equals(key):
-            buckets[i] = Empty
+            buckets[i] = Ghost
             size --
             return
         i = i + 1 & cap - 1

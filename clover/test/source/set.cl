@@ -51,9 +51,9 @@ test.log(ints.contains(2)) # false
 
 ints.insert(1)
 ints.insert(2)
-test.log(ints.size()) # 2
-test.log(ints.contains(1)) # true
-test.log(ints.contains(2)) # true
+test.log(|ints|) # 2
+test.log(1 in ints) # true
+test.log(2 in ints) # true
 
 ints.remove(1)
 test.log(ints.size()) # 1
@@ -61,9 +61,9 @@ test.log(ints.contains(1)) # false
 test.log(ints.contains(2)) # true
 
 ints.remove(2)
-test.log(ints.size()) # 0
-test.log(ints.contains(1)) # false
-test.log(ints.contains(2)) # false
+test.log(|ints|) # 0
+test.log(1 in ints) # false
+test.log(2 in ints) # false
 
 #--- insert_remove_100
 
@@ -77,8 +77,8 @@ test.log(containsAll) # true
 ints.remove(i) for i < 100 if i % 2 == 0
 
 var containsAllEven: true
-containsAllEven = false if not ints.contains(i) for i < 100 if i % 2 == 0
-containsAllEven = false if ints.contains(i) for i < 100 if i % 2 != 0
+containsAllEven = false unless i in ints for i < 100 if i % 2 == 0
+containsAllEven = false if i in ints for i < 100 if i % 2 != 0
 test.log(containsAllEven) # true
 
 #--- weird_key_type

@@ -2335,6 +2335,8 @@ namespace clover {
         template<typename... Args>
         inline Type varType(const Args&... args) { return type<TypeKind::Var>(args...); }
         template<typename... Args>
+        inline Type varType(AST owner, const Args&... args) { return type<TypeKind::Var>(args..., owner.module, owner.node); }
+        template<typename... Args>
         inline Type rangeType(const Args&... args) { return type<TypeKind::Range>(args...); }
         template<typename... Args>
         inline Type numType(const Args&... args) { return type<TypeKind::Numeric>(args...); }

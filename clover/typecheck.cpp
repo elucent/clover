@@ -1638,7 +1638,7 @@ namespace clover {
                 }
 
                 ctx.constraints->constrainOrder(lhsType, varType);
-                    ctx.constraints->constrainOrder(indexType, varType);
+                ctx.constraints->constrainOrder(indexType, varType);
                 return ast.kind() == ASTKind::SetIndex ? fromType(module->voidType()) : fromNodeType(ast);
             }
 
@@ -1741,8 +1741,9 @@ namespace clover {
 
             case ASTKind::Length: {
                 value = inferChild(ctx, function, ast, 0);
-                ast.setType(module->varType(module->bottomNumberType(), module->topIntegerType()));
+                ast.setType(module->varType(ast, module->bottomNumberType(), module->topIntegerType()));
                 ctx.ensureResolved(ast.type());
+                ctx.constraints->constrainOrder(value.type(module), ast.type());
                 return fromNodeType(ast);
             }
 
@@ -3088,6 +3089,7 @@ namespace clover {
                     unreachable("Unexpected base type '", baseType, "' in multi-field access.");
             }
 
+            case ASTKind::Length:
             case ASTKind::GetIndex:
             case ASTKind::AddrIndex:
             case ASTKind::EnsureAddrIndex:
@@ -3106,6 +3108,9 @@ namespace clover {
                 if (!elementType) {
                     // Fall back to method call.
                     switch (ast.kind()) {
+                        case ASTKind::Length:
+                            ast = module->replace(ast, ASTKind::CallMethod, module->add(ASTKind::Ident, Identifier(MethodSize)).withOrigin(ast.origin()), ast.indexedChild(0));
+                            break;
                         case ASTKind::GetIndex:
                             ast = module->replace(ast, ASTKind::CallMethod, module->add(ASTKind::Ident, Identifier(MethodGet)).withOrigin(ast.origin()), ast.indexedChild(0), ast.indexedChild(1));
                             break;
@@ -3123,6 +3128,9 @@ namespace clover {
                     ast.setChild(0, resolveNode(ast.scope(), ast, ast.child(0)));
                     return refine(ctx, function, ast, refinedType);
                 }
+
+                if (ast.kind() == ASTKind::Length)
+                    return RefineSuccess;
 
                 if (ast.kind() == ASTKind::SetIndex)
                     unify(elementType, refinedType, ast, ctx);

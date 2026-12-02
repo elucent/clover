@@ -1521,6 +1521,10 @@ namespace clover {
             return encode<TypeKind::Var>(bottom, top);
         }
 
+        inline RangeType range(const Type& bottom, const Type& top) {
+            return encode<TypeKind::Range>(bottom, top);
+        }
+
         inline u32 internModule(Module* module) {
             auto it = moduleMap.find(module);
             if (it != moduleMap.end())

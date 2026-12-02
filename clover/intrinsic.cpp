@@ -77,6 +77,23 @@ namespace clover {
         return new Function(compilation, type.index, MethodIter, true, intrinsic);
     }
 
+    Function* createSliceSize(Compilation* compilation) {
+        auto types = compilation->types;
+        Type var = types->var();
+        Type type = FunctionBuilder(types, types->range(types->get(BottomNumber), types->get(TopInteger)), types->encode<TypeKind::Slice>(NoRefTraits, var)).build(types);
+
+        Intrinsic intrinsic;
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module) -> TypeIndex {
+            Type var = module->varType();
+            return module->funType(module->rangeType(module->unsignedType(0), module->topIntegerType()), module->sliceType(NoRefTraits, var)).index;
+        };
+        intrinsic.transform = [](Module* module, IndexPair<u32, u32> origin, Scope* scope, const_slice<ASTWord> params, TypeIndex returnType, const_slice<TypeIndex> paramTypes) -> AST {
+            assert(params.size() == 1);
+            return module->add(ASTKind::Length, origin, scope, returnType, params[0]);
+        };
+        return new Function(compilation, type.index, MethodSize, true, intrinsic);
+    }
+
     Function* createSliceContains(Compilation* compilation) {
         auto types = compilation->types;
         Type var = types->var();
@@ -126,5 +143,6 @@ namespace clover {
         scope->addFunction(VariableKind::Function, createSlicePeek(compilation));
         scope->addFunction(VariableKind::Function, createSliceIter(compilation));
         scope->addFunction(VariableKind::Function, createSliceContains(compilation));
+        scope->addFunction(VariableKind::Function, createSliceSize(compilation));
     }
 }

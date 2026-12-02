@@ -456,6 +456,7 @@ namespace clover {
         macro(MethodSet, "set") \
         macro(MethodAt, "at") \
         macro(MethodContains, "contains") \
+        macro(MethodSize, "size") \
         macro(BuiltinMemoryAlloc, "memory.alloc") \
         macro(BuiltinMemoryFree, "memory.free") \
         macro(BuiltinMathIpow, "math.pow(i64)") \
