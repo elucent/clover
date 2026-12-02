@@ -1816,8 +1816,6 @@ namespace clover {
             case ASTKind::Call:
             case ASTKind::CallMethod: {
                 ast.setType(module->varType(ast));
-                if (ast.arity() == 1)
-                    ctx.constraints->constrainOrder(module->voidType(), ast.type());
                 ctx.ensureResolved(ast.type());
                 if (!isOverloadedFunction(function, ast.child(0))) {
                     if (ast.child(0).kind() != ASTKind::ResolvedFunction || !ast.child(0).resolvedFunction()->isGeneric) {
@@ -1834,14 +1832,19 @@ namespace clover {
                         ctx.constraints->constrainOrder(module->voidType(), ast.type());
                     }
                 }
+                u32 args = 0;
                 for (u32 i = 1; i < ast.arity(); i ++) {
                     if (isGenericTypeExpression(ast.child(i)))
                         inferChild(ctx, function, ast, i);
 
                     auto arg = inferChild(ctx, function, ast, i);
-                    if (!isTypeParameter(function, ast.child(i)))
+                    if (!isTypeParameter(function, ast.child(i))) {
                         ctx.constraints->constrainOrder(toType(module, arg).type(module), ast.type());
+                        args ++;
+                    }
                 }
+                if (args == 0)
+                    ctx.constraints->constrainOrder(module->voidType(), ast.type());
                 return fromNodeType(ast);
             }
 
@@ -2639,7 +2642,7 @@ namespace clover {
         TypeSystem* types = returnType.types;
         u32 rank = 0;
         u32 arity = funcType.parameterCount();
-        u32 value = min<u32>(arity + 1, 2); // This is what we'll use to rank overloads. It's arity + 1 so that if arity == 1, we can distinguish priority levels.
+        u32 value = max<u32>(arity + 1, 2); // This is what we'll use to rank overloads. It's arity + 1 so that if arity == 1, we can distinguish priority levels.
         if (!canUnify(funcType.returnType(), returnType, ast))
             return -1;
         if (expand(funcType.returnType()) == expand(returnType) && !overload->isGeneric)
@@ -2700,12 +2703,16 @@ namespace clover {
 
         vec<Overload> possibleFunctions;
         vec<TypeIndex, 8> argumentTypes;
+        bool hasTypeParameters = false;
         argumentTypes.reserveTo(ast.arity() - 1);
-        for (u32 i = 1; i < ast.arity(); i ++)
-            argumentTypes.pushUnchecked(inferredType(ctx, function, ast.child(i)).index);
+        for (u32 i = 1; i < ast.arity(); i ++) {
+            if (isTypeParameter(function, ast.child(i)))
+                hasTypeParameters = true;
+            else
+                argumentTypes.pushUnchecked(inferredType(ctx, function, ast.child(i)).index);
+        }
 
         Module* module = ast.module;
-        u32 arity = ast.arity();
         overloads->forEachFunction([&](Function* overload) {
             if (overload->isConst) {
                 // TODO: Possibly re-evaluate this. It kind of sucks that
@@ -2727,7 +2734,9 @@ namespace clover {
             auto type = expand(overload->type());
             type_assert(type.isFunc());
             auto funcType = type.asFunc();
-            if (ast.arity() - 1 != funcType.asFunc().parameterCount())
+            if (argumentTypes.size() != funcType.asFunc().parameterCount())
+                return;
+            if (hasTypeParameters && !overload->isGeneric)
                 return;
 
             if UNLIKELY(config::verboseUnify >= 3)
