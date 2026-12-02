@@ -1,4 +1,4 @@
-use std/rt, std/maybe
+use std/rt
 
 # Declare file buffer storage
 
@@ -98,11 +98,6 @@ i8 get(input):
     i8 byte: 0
     input.get(&byte)
     return byte
-
-U read(type T, type U, T input):
-    U result: uninit
-    input.read(&result)
-    return result
 
 # Standard IO interface for input and output, for Files.
 

@@ -1,3 +1,5 @@
+use std/debug
+
 #######
 # Set #
 #######

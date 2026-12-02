@@ -203,4 +203,23 @@ EXPORTED bool CLRTAtomicTestClearBit(u64* word, u64 bit) {
     return atomics::test_clear_bit(word, bit);
 }
 
+EXPORTED void CLRTDebugLogInt(i64) ASMLABEL("debug.log(i64)void");
+EXPORTED void CLRTDebugLogInt(i64 i) {
+    return println(i);
+}
+
+EXPORTED void CLRTDebugLogUint(u64) ASMLABEL("debug.log(u64)void");
+EXPORTED void CLRTDebugLogUint(u64 i) {
+    return println(i);
+}
+
+EXPORTED void CLRTDebugLogFloat(f64) ASMLABEL("debug.log(f64)void");
+EXPORTED void CLRTDebugLogFloat(f64 i) {
+    return println(i);
+}
+
+EXPORTED void CLRTDebugLogString(const_slice<i8>) ASMLABEL("debug.log(i8[])void");
+EXPORTED void CLRTDebugLogString(const_slice<i8> s) {
+    return println(s);
+}
 
