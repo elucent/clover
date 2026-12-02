@@ -32,7 +32,7 @@ type Enumerator:
     var internal
     u32 count
 
-Enumerator enumerate(iterable):
+Enumerator enumerate(type Iterable, Iterable* iterable):
     return Enumerator(iterable.iter(), 0)
 
 Enumerator(T) Enumerator(T).iter(type T):

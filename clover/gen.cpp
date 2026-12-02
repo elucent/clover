@@ -3636,10 +3636,15 @@ namespace clover {
             case ASTKind::AddressOf: {
                 auto resultType = expand(typeOf(ast).asPtr().elementType());
                 auto dest = genCtx.temp();
-                if (ast.child(0).kind() == ASTKind::Local)
-                    jasmine_append_addr(builder, JASMINE_TYPE_PTR, dest, genCtx.local(ast.child(0).variable()));
-                else if (ast.child(0).kind() == ASTKind::Global)
-                    jasmine_append_mov(builder, JASMINE_TYPE_PTR, dest, genCtx.global(ast.child(0).variable()));
+                auto base = ast.child(0);
+                if (base.kind() == ASTKind::Bind) {
+                    generate(genCtx, builder, base, resultType);
+                    base = base.child(0);
+                }
+                if (base.kind() == ASTKind::Local)
+                    jasmine_append_addr(builder, JASMINE_TYPE_PTR, dest, genCtx.local(base.variable()));
+                else if (base.kind() == ASTKind::Global)
+                    jasmine_append_mov(builder, JASMINE_TYPE_PTR, dest, genCtx.global(base.variable()));
                 else
                     unreachable("Expected local or global variable in address-of expression ", ast);
                 return dest;

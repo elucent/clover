@@ -2555,11 +2555,23 @@ namespace clover {
                 // For pre/post increment/decrement, and compound assignment,
                 // we always take the address. Optimizing back out of memory
                 // operations can be done at the codegen level.
-                if (base.kind() == ASTKind::Deref)
-                    ast.setChild(0, base.child(0));
-                else {
-                    ast.setChild(0, module->add(ASTKind::AddressOf, base.origin(), ast.scope(), InvalidType, base));
-                    ctx.reportAddressOf(ast.child(0).node);
+                switch (base.kind()) {
+                    case ASTKind::Deref:
+                        ast.setChild(0, base.child(0));
+                        break;
+                    case ASTKind::Local:
+                    case ASTKind::Global:
+                    case ASTKind::GetIndex:
+                    case ASTKind::GetSlice:
+                    case ASTKind::GetIndices:
+                    case ASTKind::GetField:
+                    case ASTKind::GetFields:
+                        ast.setChild(0, module->add(ASTKind::AddressOf, base.origin(), ast.scope(), InvalidType, base));
+                        ctx.reportAddressOf(ast.child(0).node);
+                        break;
+                    default:
+                        error(module, ast.childOrigin(0), "Can't assign to non-variable term '", snippet(ast, 0), "'.");
+                        break;
                 }
             }
         }
@@ -2596,8 +2608,13 @@ namespace clover {
                 case ASTKind::EnsureAddrFields:
                     break; // Assume these are meant to be here.
                 default:
-                    if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global)
-                        error(module, { ast, 0 }, "Can't take the address of non-variable term '", snippet(ast, 0), "' with kind ", ast, ".");
+                    if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global) {
+                        auto type = module->varType();
+                        if (ast.function())
+                            ast.setChild(0, module->add(ASTKind::Bind, ast.childOrigin(0), ast.scope(), type, ast.function()->addTemp(type.index), ast.indexedChild(0)));
+                        else
+                            ast.setChild(0, module->add(ASTKind::Bind, ast.childOrigin(0), ast.scope(), type, module->addTemp(type.index), ast.indexedChild(0)));
+                    }
                     break;
             }
         }

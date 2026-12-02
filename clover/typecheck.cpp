@@ -1967,6 +1967,12 @@ namespace clover {
                 return fromType(module->voidType());
             }
 
+            case ASTKind::Bind: {
+                ctx.ensureResolved(ast.type());
+                unify(value = inferChild(ctx, function, ast, 1), ast, ctx);
+                return fromNodeType(ast);
+            }
+
             case ASTKind::VarDecl: {
                 ctx.ensureResolved(ast.type()); // Type variable from resolution pass.
 
@@ -3215,8 +3221,16 @@ namespace clover {
                             ast.child(1).setKind(ASTKind::AddrField);
                             ast.child(1).setType(arg = module->ptrType(eliminateRange(arg)));
                             break;
-                        default:
-                            type_error("Failed to call method ", ast.child(0), ": argument ", ast.child(1), " could not be implicitly referenced.");
+                        default: {
+                            auto type = eliminateRange(arg);
+                            AST binding;
+                            if (ast.function())
+                                binding = module->add(ASTKind::Bind, ast.childOrigin(1), ast.scope(), type, ast.function()->addTemp(type.index), ast.indexedChild(1));
+                            else
+                                binding = module->add(ASTKind::Bind, ast.childOrigin(1), ast.scope(), type, module->addTemp(type.index), ast.indexedChild(1));
+                            ast.setChild(1, module->add(ASTKind::AddressOf, ast.childOrigin(1), ast.scope(), module->ptrType(type), binding.reconstituteOrigin()));
+                            break;
+                        }
                     }
                     if (isOverloadedFunction(function, ast.child(0)))
                         resolution = refineOverloadedCall(ctx, function, ast);
