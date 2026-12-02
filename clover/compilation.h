@@ -121,7 +121,7 @@ namespace clover {
         ArtifactKind kind;
         ArtifactData* data;
         Symbol topLevel;
-        u8 mark;
+        u8 mark = 0;
 
         inline Artifact(Directory* parent_in, Symbol name_in):
             parent(parent_in), name(name_in), filename({ nullptr, 0 }), kind(ArtifactKind::None), data(nullptr) {}

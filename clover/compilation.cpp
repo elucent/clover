@@ -192,7 +192,7 @@ namespace clover {
         return shims;
     }
 
-    void toposortArtifacts(Artifact* artifact, vec<Artifact*>& order) {
+    void toposortArtifacts(Compilation* compilation, Artifact* artifact, vec<Artifact*>& order) {
         if (artifact->mark & 1)
             return;
         if (artifact->mark & 2)
@@ -202,7 +202,7 @@ namespace clover {
         for (Artifact* import : artifact->imports) {
             if (import->mark & 1)
                 continue; // Has permanent mark.
-            toposortArtifacts(import, order);
+            toposortArtifacts(compilation, import, order);
         }
         artifact->mark |= 1; // Give permanent mark.
         order.push(artifact);
@@ -214,7 +214,7 @@ namespace clover {
         auto& topologicalOrder = this->topologicalOrder;
         forEachArtifact([&](Artifact* artifact) {
             if (!(artifact->mark & 1))
-                toposortArtifacts(artifact, topologicalOrder);
+                toposortArtifacts(this, artifact, topologicalOrder);
         });
     }
 
