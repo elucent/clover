@@ -41,6 +41,7 @@ in file:
     type Info:
         u32 size
         Kind kind
+        i64 created, modified
 
     Info info(fd)
     Info pathinfo(i8[] path)

@@ -196,6 +196,11 @@ own i8[] read(File f):
 
 # Generic formatting functions.
 
+T read(type T, io):
+    T value: uninit
+    io.read(&value)
+    return value
+
 fun read(io, u64* number):
     var acc: 0, mul: 1
     while not io.eof?() and io.peekchar() >= i8('0') and io.peekchar() <= i8('9'):

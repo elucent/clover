@@ -113,6 +113,8 @@ EXPORTED file::FileInfo CLRTFileInfo(u32 fd) {
     return file::info(fd);
 }
 
+static_assert(sizeof(file::FileInfo) == 24); // Not actually important, but if the size changes, we also need to adjust it in rt.cl.
+
 EXPORTED file::FileInfo CLRTFilePathInfo(const_slice<i8>) ASMLABEL("file.pathinfo(i8[])file.Info");
 EXPORTED file::FileInfo CLRTFilePathInfo(const_slice<i8> path) {
     return file::pathinfo(path);
