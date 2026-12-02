@@ -3430,6 +3430,17 @@ namespace clover {
                 return JASMINE_INVALID_OPERAND;
             }
 
+            case ASTKind::Multibreak: {
+                i64 i = i64(genCtx.loopStack.size()) - 1;
+                assert(i >= 0);
+                for (u32 j = 0; j < ast.arity() - 1; j ++)
+                    i --;
+                assert(i >= 0);
+                jasmine_append_br(builder, genCtx.addEdge(jasmine_current_block(builder), ast.child(ast.arity() - 1).kind() == ASTKind::Break ? genCtx.loopStack[i].breakTarget : genCtx.loopStack[i].continueTarget));
+                genCtx.isUnreachable = true;
+                return JASMINE_INVALID_OPERAND;
+            }
+
             case ASTKind::Assign:
                 if (ast.child(0).kind() == ASTKind::Local) {
                     auto src = generate(genCtx, builder, ast.child(1), typeOf(ast, 0));

@@ -695,6 +695,11 @@ namespace clover {
             case ASTKind::Continue:
                 ast.setScope(currentScope);
                 break;
+            case ASTKind::Multibreak:
+                ast.setScope(currentScope);
+                for (AST child : ast)
+                    computeScopes(module, imports, currentScope, child);
+                break;
             case ASTKind::Raise:
                 ast.setScope(currentScope);
                 computeScopes(module, imports, currentScope, ast.child(0));

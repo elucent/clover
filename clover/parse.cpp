@@ -50,7 +50,7 @@ namespace clover {
 
         // How many __iterN variables are in use at the moment. Kind of a hack,
         // probably all for loop parsing should be replaced.
-        u32 iterationVars;
+        u32 iterationVars = 0;
 
         bool justParsedLine;
 
@@ -1797,9 +1797,24 @@ namespace clover {
         auto token = visitor.peek();
         switch (token.token.symbol) {
             case KeywordBreak:
-                return module->addInitial(ASTKind::Break, origin(visitor.read()));
-            case KeywordContinue:
-                return module->addInitial(ASTKind::Continue, origin(visitor.read()));
+            case KeywordContinue: {
+                vec<IndexedAST> nodes;
+                bool sawContinue = false;
+                while (visitor.peek().token == KeywordBreak || visitor.peek().token == KeywordContinue) {
+                    if (sawContinue) {
+                        error(module, visitor.peek(), "Nested break/continue statement may not contain further breaks/continues after the first continue.")
+                           .note(module, token, "Continue statement found here.");
+                        while (visitor.peek().token == KeywordBreak || visitor.peek().token == KeywordContinue)
+                            visitor.read();
+                        return module->add(ASTKind::Error).positionless();
+                    }
+                    token = visitor.read();
+                    nodes.push(module->addInitial(token.token == KeywordBreak ? ASTKind::Break : ASTKind::Continue, origin(token)));
+                    if (nodes.back().kind() == ASTKind::Continue)
+                        sawContinue = true;
+                }
+                return nodes.size() == 1 ? nodes[0] : module->addInitial(ASTKind::Multibreak, origin(nodes.front(), nodes.back()), nodes);
+            }
             case KeywordDel: {
                 visitor.read();
                 auto expr = parseExpression(module, visitor);

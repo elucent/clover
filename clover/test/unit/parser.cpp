@@ -605,6 +605,13 @@ TEST(parse_const_fun) {
     ASSERT_SAME_PARSE("const f(x, y): x + y", "(const_fun f (tuple (const_var x missing) (const_var y missing)) (+ x y))");
 }
 
+TEST(parse_multiple_break) {
+    ASSERT_SAME_PARSE("break break", "(multibreak (break) (break))");
+    ASSERT_SAME_PARSE("break continue", "(multibreak (break) (continue))");
+    ASSERT_SAME_PARSE("break break break", "(multibreak (break) (break) (break))");
+    ASSERT_SAME_PARSE("break break continue", "(multibreak (break) (break) (continue))");
+}
+
 TEST(parse_multiline_parenthetical) {
     ASSERT_SAME_PARSE(R"(
 var x: (
@@ -780,4 +787,19 @@ TEST(parse_bad_list) {
 
     auto unterminated = PARSE("[a, b, c");
     ASSERT_DID_ERROR(unterminated);
+}
+
+TEST(parse_bad_multibreak) {
+    EXPECT_ERRORS;
+    auto breakAfterContinue1 = PARSE("break break continue break");
+    ASSERT_DID_ERROR(breakAfterContinue1);
+
+    auto breakAfterContinue2 = PARSE("continue break");
+    ASSERT_DID_ERROR(breakAfterContinue2);
+
+    auto continueAfterContinue1 = PARSE("continue continue");
+    ASSERT_DID_ERROR(continueAfterContinue1);
+
+    auto continueAfterContinue2 = PARSE("break break break continue continue");
+    ASSERT_DID_ERROR(continueAfterContinue2);
 }

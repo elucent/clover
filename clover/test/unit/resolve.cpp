@@ -1185,3 +1185,19 @@ TEST(resolve_bad_arith_assignment_lvalue) {
 )");
     ASSERT_DID_ERROR(artifact);
 }
+
+TEST(resolve_bad_multibreak) {
+    EXPECT_ERRORS;
+    auto break2 = RESOLVE(R"(
+while true:
+    break break
+)");
+    ASSERT_DID_ERROR(break2);
+
+    auto continue3 = RESOLVE(R"(
+while true:
+    until false:
+        break break continue
+)");
+    ASSERT_DID_ERROR(continue3);
+}

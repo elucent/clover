@@ -2095,6 +2095,12 @@ namespace clover {
                 ast.setType(module->voidType());
                 return fromNodeType(ast);
 
+            case ASTKind::Multibreak:
+                ast.setType(module->voidType());
+                for (u32 i = 0; i < ast.arity(); i ++)
+                    inferChild(ctx, function, ast, i);
+                return fromNodeType(ast);
+
             case ASTKind::Match:
                 value = inferChild(ctx, function, ast, 0);
                 valueType = toType(module, value).type(module);

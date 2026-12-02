@@ -183,6 +183,7 @@ namespace clover {
         macro(Then, then, then, false, 2) \
         macro(Break, break, break, false, 0) \
         macro(Continue, continue, continue, false, 0) \
+        macro(Multibreak, multibreak, multibreak, false, -1) \
         macro(Return, return, return, false, 1) \
         macro(Raise, raise, raise, false, 1) \
         macro(On, on, on, false, 2) \

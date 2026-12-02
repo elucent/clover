@@ -2433,6 +2433,33 @@ namespace clover {
                 }
                 error(module, ast, ast.kind() == ASTKind::Break ? "Break" : "Continue", " statement may not appear outside a loop.");
                 return module->add(ASTKind::Error);
+            case ASTKind::Multibreak: {
+                IndexedAST outermost;
+                for (u32 i = 0; i < ast.arity(); i ++) {
+                    assert(ast.child(i).kind() == ASTKind::Break || i == ast.arity() - 1);
+                    while (scope) {
+                        if (scope->kind == ScopeKind::Block && module->node(scope->owner).kind() == ASTKind::While) {
+                            outermost = module->node(scope->owner).reconstituteOrigin();
+                            scope = scope->parent;
+                            break;
+                        }
+                        if (scope->kind != ScopeKind::Block) {
+                            auto& e = error(module, ast.indexedChild(i), "Not enough loops around nested break/continue statement.");
+                            if (outermost)
+                                e.note(module, outermost, "Outermost loop found here.");
+                            return module->add(ASTKind::Error);
+                        }
+                        scope = scope->parent;
+                    }
+                    if (!scope) {
+                        auto& e = error(module, ast.indexedChild(i), "Not enough loops around nested break/continue statement.");
+                        if (outermost)
+                            e.note(module, outermost, "Outermost loop found here.");
+                        return module->add(ASTKind::Error);
+                    }
+                }
+                return ast;
+            }
             default:
                 if (ast.isLeaf()) // Nothing to do by default, we handle the necessary leaves above.
                     return ast;

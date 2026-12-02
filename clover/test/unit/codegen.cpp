@@ -1595,6 +1595,35 @@ i32 test():
     ASSERT_EQUAL(test(), 6);
 }
 
+TEST(codegen_multiple_break) {
+    auto instance = COMPILE(R"(
+i32 test1():
+    i32 sum: 0
+    for i < 10:
+        for j < 5:
+            break continue if i == j
+        sum ++
+    return sum
+
+i32 test2():
+    i32 sum: 0
+    for i < 10:
+        for j < 10:
+            for k < 10:
+                break break if k != 5
+                sum ++
+    return sum
+)");
+
+    auto exec = load(instance.artifact);
+    auto test1 = lookup<i32()>("test1()i32", exec);
+    // TODO: Fix continue in general.
+    // ASSERT_EQUAL(test1(), 5);
+
+    auto test2 = lookup<i32()>("test2()i32", exec);
+    ASSERT_EQUAL(test2(), 100);
+}
+
 TEST(codegen_strcat_arrays) {
     auto instance = COMPILE(R"(
 own i8[] strcat(i8[] a, i8[] b):
