@@ -694,6 +694,15 @@ namespace clover {
         u32 expressionDepth = 0;
     };
 
+    inline bool isStaticVar(AST ast) {
+        return ast.kind() == ASTKind::Global && ast.module->globals[ast.variable()].kind != VariableKind::Temp;
+    }
+
+    inline bool isNonStaticVar(AST ast) {
+        return ast.kind() == ASTKind::Local
+            || (ast.kind() == ASTKind::Global && ast.module->globals[ast.variable()].kind == VariableKind::Temp);
+    }
+
     struct ExpressionDepthScope {
         GenerationContext& ctx;
         bool didActuallyRun;
@@ -853,7 +862,7 @@ namespace clover {
         CallExpInfo info = getCallExpInfo(genCtx, elementType);
         Type varType = typeOf(ast.child(0), 0);
         bool lhsNeedsCoerce = varType != info.type;
-        if (ast.child(0).kind() == ASTKind::AddressOf && ast.child(0).child(0).kind() == ASTKind::Local) {
+        if (ast.child(0).kind() == ASTKind::AddressOf && isNonStaticVar(ast.child(0).child(0))) {
              // In this specific (but probably extremely common case) we want to
             // avoid memory operations and turn this into a single instruction.
             JasmineOperand var = genCtx.local(ast.child(0).child(0).variable());
@@ -892,7 +901,7 @@ namespace clover {
         Type elementType = expand(pointerType.asPtr().elementType());
         JasmineType resultType = genCtx.lower(elementType);
 
-        if (ast.child(0).kind() == ASTKind::AddressOf && ast.child(0).child(0).kind() == ASTKind::Local) {
+        if (ast.child(0).kind() == ASTKind::AddressOf && isNonStaticVar(ast.child(0).child(0))) {
             // In this specific (but probably extremely common case) we want to
             // avoid memory operations and turn this into a single instruction.
             JasmineOperand lhs = genCtx.local(ast.child(0).child(0).variable());
@@ -915,7 +924,7 @@ namespace clover {
             : jasmine_append_sub;
         bool isPre = ast.kind() == ASTKind::PreIncr || ast.kind() == ASTKind::PreDecr;
 
-        if (ast.child(0).kind() == ASTKind::AddressOf && ast.child(0).child(0).kind() == ASTKind::Local) {
+        if (ast.child(0).kind() == ASTKind::AddressOf && isNonStaticVar(ast.child(0).child(0))) {
             // Unlike compound assignments, we always leave this as a load.
             // This is because increments and decrements can be used in
             // expression positions, which means modifying a variable could
@@ -1428,7 +1437,7 @@ namespace clover {
         auto getLValue = [&](AST pattern) -> JasmineOperand {
             assert(pattern.kind() == ASTKind::VarDecl);
             auto varType = genCtx.lower(typeOf(pattern));
-            if (pattern.child(1).kind() == ASTKind::Local) {
+            if (isNonStaticVar(pattern.child(1))) {
                 auto result = genCtx.temp();
                 jasmine_append_addr(builder, varType, result, genCtx.local(pattern.child(1).variable()));
                 return result;
@@ -1517,7 +1526,7 @@ namespace clover {
                 }
 
                 auto coercedInput = coerce(genCtx, builder, patternType, inputType, input);
-                if (pattern.child(1).kind() == ASTKind::Local)
+                if (isNonStaticVar(pattern.child(1)))
                     jasmine_append_mov(builder, varType, genCtx.local(pattern.child(1).variable()), coercedInput);
                 else {
                     assert(pattern.child(1).kind() == ASTKind::Global);
@@ -3244,7 +3253,7 @@ namespace clover {
                 return JASMINE_INVALID_OPERAND;
 
             case ASTKind::VarDecl:
-                if (ast.child(1).kind() == ASTKind::Local) {
+                if (isNonStaticVar(ast.child(1))) {
                     // Local variable declaration, a simple move.
                     if (ast.child(2).missing() || ast.child(2).kind() == ASTKind::Uninit)
                         jasmine_append_var(builder, genCtx.lower(typeOf(ast)), genCtx.local(ast.child(1).variable()));
@@ -3258,7 +3267,7 @@ namespace clover {
                 } else if (ast.child(1).kind() == ASTKind::Global) {
                     auto varInfo = ast.child(1).varInfo();
                     auto name = ast.module->str(varInfo.name);
-                    if (!ast.child(2).missing() && canInitializeStatically(ast.child(2), typeOf(ast)))
+                    if (!ast.child(2).missing() && (name.size() < 1 || name[0] != '_') && canInitializeStatically(ast.child(2), typeOf(ast)))
                         jasmine_define_static(genCtx.output, genCtx.lower(typeOf(ast)), name.data(), name.size(), createStaticInitializer(genCtx, ast.child(2), typeOf(ast)));
                     else if (!ast.child(2).missing()) {
                         jasmine_define_static_uninit(genCtx.output, genCtx.lower(typeOf(ast)), name.data(), name.size());
@@ -3418,6 +3427,27 @@ namespace clover {
                 return JASMINE_INVALID_OPERAND;
             }
 
+            case ASTKind::For: {
+                auto setup = genCtx.addBlock(), body = genCtx.addBlock(), steps = genCtx.addBlock(), continuation = genCtx.addBlock();
+                generate(genCtx, builder, ast.child(0), genCtx.module->voidType()); // Initializers.
+                generateConditionalBranch(genCtx, builder, ast.child(1), body, continuation, false);
+
+                genCtx.beginLoop(ast, steps, continuation);
+                jasmine_builder_set_block(builder, body);
+                generate(genCtx, builder, ast.child(2), genCtx.module->voidType());
+                if (!genCtx.isUnreachable)
+                    jasmine_append_br(builder, genCtx.addEdge(jasmine_current_block(builder), steps));
+                genCtx.endLoop();
+
+                genCtx.isUnreachable = false;
+                jasmine_builder_set_block(builder, steps);
+                generate(genCtx, builder, ast.child(3), genCtx.module->voidType());
+                generateConditionalBranch(genCtx, builder, ast.child(1), body, continuation, false);
+
+                jasmine_builder_set_block(builder, continuation);
+                return JASMINE_INVALID_OPERAND;
+            }
+
             case ASTKind::Break: {
                 jasmine_append_br(builder, genCtx.addEdge(jasmine_current_block(builder), genCtx.currentBreakTarget()));
                 genCtx.isUnreachable = true;
@@ -3441,22 +3471,22 @@ namespace clover {
                 return JASMINE_INVALID_OPERAND;
             }
 
-            case ASTKind::Assign:
-                if (ast.child(0).kind() == ASTKind::Local) {
-                    auto src = generate(genCtx, builder, ast.child(1), typeOf(ast, 0));
+            case ASTKind::Assign: {
+                auto src = generate(genCtx, builder, ast.child(1), typeOf(ast, 0));
+                if (isNonStaticVar(ast.child(0)))
                     jasmine_append_mov(builder, genCtx.lower(typeOf(ast, 0)), genCtx.local(ast.child(0).variable()), src);
-                } else if (ast.child(0).kind() == ASTKind::Global) {
-                    auto src = generate(genCtx, builder, ast.child(1), typeOf(ast, 0));
+                else if (ast.child(0).kind() == ASTKind::Global)
                     jasmine_append_store(builder, genCtx.lower(typeOf(ast, 0)), genCtx.global(ast.child(0).variable()), src);
-                } else
+                else
                     unreachable("Assignment during the codegen phase should only operate on local and global variables.");
                 return JASMINE_INVALID_OPERAND;
+            }
 
             case ASTKind::GetField:
             case ASTKind::SetField:
             case ASTKind::AddrField: {
                 Type baseType = typeOf(ast, 0);
-                auto base = ast.child(0).kind() == ASTKind::Global
+                auto base = isStaticVar(ast.child(0))
                     ? genCtx.global(ast.child(0).variable())
                     : generate(genCtx, builder, ast.child(0), baseType);
                 switch (ast.kind()) {
@@ -3476,7 +3506,7 @@ namespace clover {
             case ASTKind::GetFields:
             case ASTKind::AddrFields: {
                 Type baseType = typeOf(ast, 0);
-                auto base = ast.child(0).kind() == ASTKind::Global
+                auto base = isStaticVar(ast.child(0))
                     ? genCtx.global(ast.child(0).variable())
                     : generate(genCtx, builder, ast.child(0), baseType);
 
@@ -3496,13 +3526,13 @@ namespace clover {
 
             case ASTKind::SetFields: {
                 Type baseType = typeOf(ast, 0);
-                auto base = ast.child(0).kind() == ASTKind::Global
+                auto base = isStaticVar(ast.child(0))
                     ? genCtx.global(ast.child(0).variable())
                     : generate(genCtx, builder, ast.child(0), baseType);
 
                 AST src = ast.child(ast.arity() - 1);
                 Type inputType = typeOf(src);
-                auto input = src.kind() == ASTKind::Global
+                auto input = isStaticVar(src)
                     ? genCtx.global(src.variable())
                     : generate(genCtx, builder, src, baseType);
 
@@ -3516,7 +3546,7 @@ namespace clover {
 
             case ASTKind::GetSlice: {
                 Type baseType = typeOf(ast, 0);
-                auto base = ast.child(0).kind() == ASTKind::Global
+                auto base = isStaticVar(ast.child(0))
                     ? genCtx.global(ast.child(0).variable())
                     : generate(genCtx, builder, ast.child(0), baseType);
                 maybe<JasmineOperand> low, high;
@@ -3529,7 +3559,7 @@ namespace clover {
 
             case ASTKind::SetSlice: {
                 Type baseType = typeOf(ast, 0);
-                auto base = ast.child(0).kind() == ASTKind::Global
+                auto base = isStaticVar(ast.child(0))
                     ? genCtx.global(ast.child(0).variable())
                     : generate(genCtx, builder, ast.child(0), baseType);
                 maybe<JasmineOperand> low, high;
@@ -3592,7 +3622,7 @@ namespace clover {
 
             case ASTKind::Length: {
                 Type baseType = typeOf(ast, 0);
-                auto base = ast.child(0).kind() == ASTKind::Global
+                auto base = isStaticVar(ast.child(0))
                     ? genCtx.global(ast.child(0).variable())
                     : generate(genCtx, builder, ast.child(0), baseType);
                 return coerce(genCtx, builder, destType, typeOf(ast), generateLength(genCtx, builder, baseType, base, typeOf(ast)));
@@ -3607,7 +3637,7 @@ namespace clover {
             case ASTKind::SetIndex:
             case ASTKind::AddrIndex: {
                 Type baseType = typeOf(ast, 0);
-                auto base = ast.child(0).kind() == ASTKind::Global
+                auto base = isStaticVar(ast.child(0))
                     ? genCtx.global(ast.child(0).variable())
                     : generate(genCtx, builder, ast.child(0), baseType);
                 auto index = generate(genCtx, builder, ast.child(1), ast.module->u64Type());
@@ -3641,7 +3671,7 @@ namespace clover {
                     generate(genCtx, builder, base, resultType);
                     base = base.child(0);
                 }
-                if (base.kind() == ASTKind::Local)
+                if (isNonStaticVar(base))
                     jasmine_append_addr(builder, JASMINE_TYPE_PTR, dest, genCtx.local(base.variable()));
                 else if (base.kind() == ASTKind::Global)
                     jasmine_append_mov(builder, JASMINE_TYPE_PTR, dest, genCtx.global(base.variable()));

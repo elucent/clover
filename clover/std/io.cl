@@ -145,7 +145,7 @@ File put(File file, i8[] string):
     i8[] buffer: entry.buf[entry.end:IOFileBufferSize]
     if |string| <= |buffer|:
         bool shouldFlush: false
-        if file.id == stdout.id for i < |string| if string[i] == '\n' as i8:
+        if file.id == stdout.id, for i < |string| if string[i] == '\n' as i8:
             shouldFlush = true
         buffer[:|string|] = string
         entry.end += |string|
@@ -294,8 +294,7 @@ FileLineIterator iter(FileLineIterator iter):
 FileLineIterator next(FileLineIterator iter):
     FileLineIterator(iter.file, iter.buffer, iter.capacity, 0, false)
 
-i8[] peek(FileLineIterator* iter):
-    return iter.buffer[:iter.size] if iter.cached
+own i8[] peek(FileLineIterator* iter):
     var ch: iter.file.get()
     while not iter.file.eof?() and ch != i8('\n') and ch != 0:
         if iter.size == iter.capacity:
@@ -305,8 +304,9 @@ i8[] peek(FileLineIterator* iter):
             iter.capacity *= 2
         iter.buffer[iter.size ++] = ch
         ch = iter.file.get()
-    iter.cached = true
-    return iter.buffer[:iter.size]
+    var result: new i8[iter.size]
+    result[:] = iter.buffer[:iter.size]
+    return result as own i8[]
 
 bool done(FileLineIterator iter):
     return iter.file.eof?()

@@ -174,12 +174,12 @@ namespace clover {
         macro(IfElse, ifElse, if_else, false, 3) \
         macro(Ternary, ternary, ternary, false, 3) \
         macro(While, while, while, false, 2) \
-        macro(ForIn, forIn, for_in, false, 4) /* Pattern Iterable BreakIf? ContinueUnless? */ \
-        macro(ForRangeIncr, forRangeIncr, for_range_incr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
-        macro(ForRangeDecr, forRangeDecr, for_range_decr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
-        macro(ForInExpr, forInExpr, for_in_expr, false, 4) /* Pattern Iterable BreakIf? ContinueUnless? */ \
-        macro(ForRangeIncrExpr, forRangeIncrExpr, for_range_incr_expr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
-        macro(ForRangeDecrExpr, forRangeDecrExpr, for_range_decr_expr, false, 5) /* Pattern Low High BreakIf? ContinueUnless? */ \
+        macro(For, for, for, false, -1) /* BindingGroup+ Body initially, transformed later into Setup Condition Body Step */ \
+        macro(ForExpr, forExpr, for_expr, false, -1) /* Same as `for` but in an expression position. */ \
+        macro(SplatForExpr, splatForExpr, splat_for_expr, false, -1) /* Fused version of ForExpr with a trailing splat operator. */ \
+        macro(IteratorBinding, iteratorBinding, iterator_binding, false, 4) /* Pattern Iterable BreakIf? ContinueUnless? */ \
+        macro(RangeIncrBinding, rangeIncrBinding, range_incr_binding, false, 7) /* Low Pattern High LowInclusive HighInclusive BreakIf? ContinueUnless? */ \
+        macro(RangeDecrBinding, rangeDecrBinding, range_decr_binding, false, 7) /* High Pattern Low HighInclusive LowInclusive BreakIf? ContinueUnless? */ \
         macro(Then, then, then, false, 2) \
         macro(Break, break, break, false, 0) \
         macro(Continue, continue, continue, false, 0) \
@@ -513,8 +513,24 @@ namespace clover {
         return { IndexedToken::InvalidIndex, IndexedToken::InvalidIndex };
     }
 
+    inline u32 minIndex(u32 a, u32 b) {
+        if (a == IndexedToken::InvalidIndex)
+            return b;
+        if (b == IndexedToken::InvalidIndex)
+            return a;
+        return min(a, b);
+    }
+
+    inline u32 maxIndex(u32 a, u32 b) {
+        if (a == IndexedToken::InvalidIndex)
+            return b;
+        if (b == IndexedToken::InvalidIndex)
+            return a;
+        return max(a, b);
+    }
+
     inline IndexPair<u32, u32> span(IndexPair<u32, u32> a, IndexPair<u32, u32> b) {
-        return { min(a.first, b.first), max(a.second, b.second) };
+        return { minIndex(a.first, b.first), maxIndex(a.second, b.second) };
     }
 
     template<typename IndexSource>
@@ -2311,6 +2327,19 @@ namespace clover {
                 return add(ast.kind(), OriginalNode(ast), nodes);
         }
 
+        inline IndexedAST clone(IndexedAST ast) {
+            if (ast.isLeaf())
+                return ast;
+            assert(ast.module == this);
+            vec<IndexedAST, 16> nodes;
+            for (u32 i = 0; i < ast.arity(); i ++)
+                nodes.push(clone(ast.indexedChild(i)));
+            if (nodeTypes.size())
+                return add(ast.kind(), ast.origin(), InvalidScope, InvalidType, nodes).reconstituteOrigin(ast.origin());
+            else
+                return add(ast.kind(), ast.origin(), nodes).reconstituteOrigin(ast.origin());
+        }
+
         template<typename... Args>
         inline Type ptrType(const Args&... args) { return type<TypeKind::Pointer>(args...); }
         template<typename... Args>
@@ -2606,6 +2635,22 @@ namespace clover {
             return addTemp(InvalidType);
         }
 
+        inline IndexedAST addTempNode(Function* function, TypeIndex type) {
+            if (function)
+                return add(ASTKind::Local, function->addTemp(type)).positionless();
+            return add(ASTKind::Global, addTemp(type)).positionless();
+        }
+
+        inline IndexedAST addTempNode(Function* function, Type type) {
+            return addTempNode(function, type.index);
+        }
+
+        inline IndexedAST addTempNode(Function* function) {
+            if (function)
+                return add(ASTKind::Local, function->addTemp()).positionless();
+            return add(ASTKind::Global, addTemp()).positionless();
+        }
+
         inline VariableHandle naturalize(VariableHandle handle) {
             if (!handle)
                 return handle;
@@ -2800,6 +2845,18 @@ namespace clover {
 
     inline bool isIdentifier(AST ast) {
         return ast.kind() == ASTKind::Ident || ast.kind() == ASTKind::Literal;
+    }
+
+    inline bool isLoop(AST ast) {
+        switch (ast.kind()) {
+            case ASTKind::For:
+            case ASTKind::SplatForExpr:
+            case ASTKind::ForExpr:
+            case ASTKind::While:
+                return true;
+            default:
+                return false;
+        }
     }
 
     inline Function::Function(Module* module_in, Function* parent_in, NodeIndex decl_in):
@@ -3541,12 +3598,7 @@ namespace clover {
             case ASTKind::If:
             case ASTKind::IfElse:
             case ASTKind::While:
-            case ASTKind::ForIn:
-            case ASTKind::ForRangeIncr:
-            case ASTKind::ForRangeDecr:
-            case ASTKind::ForInExpr:
-            case ASTKind::ForRangeIncrExpr:
-            case ASTKind::ForRangeDecrExpr:
+            case ASTKind::For:
             case ASTKind::Match:
             case ASTKind::Case:
             case ASTKind::StructDecl:

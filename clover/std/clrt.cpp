@@ -2,6 +2,7 @@
 #include "util/elumalloc.h"
 #include "util/math.h"
 #include "util/init.h"
+#include "util/utf.h"
 
 EXPORTED u8* memory_alloc(u64) ASMLABEL("memory.alloc");
 EXPORTED u8* memory_alloc(u64 bytes) {
@@ -223,5 +224,15 @@ EXPORTED void CLRTDebugLogFloat(f64 i) {
 EXPORTED void CLRTDebugLogString(const_slice<i8>) ASMLABEL("debug.log(i8[])void");
 EXPORTED void CLRTDebugLogString(const_slice<i8> s) {
     return println(s);
+}
+
+EXPORTED void CLRTDebugLogBool(bool) ASMLABEL("debug.log(bool)void");
+EXPORTED void CLRTDebugLogBool(bool b) {
+    println(b ? "true" : "false");
+}
+
+EXPORTED void CLRTDebugLogChar(u32) ASMLABEL("debug.log(char)void");
+EXPORTED void CLRTDebugLogChar(u32 c) {
+    println(rune(c));
 }
 

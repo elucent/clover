@@ -22,8 +22,8 @@ test.log(vec.get(2)) # 3
 
 Vec(i32) vec: makevec([1, 2, 3])
 test.log(vec.last()) # 3
-vec.push(4)
-vec.push(5)
+vec.add(4)
+vec.add(5)
 test.log(vec.last()) # 5
 test.log(vec.pop()) # 5
 test.log(vec.pop()) # 4
@@ -101,12 +101,12 @@ test.log(vec.get(3)) # 1
 
 Vec(i32) vec: makevec([])
 for i < 100:
-    vec.push(i)
+    vec.add(i)
 
-test.log(vec.size()) # 100
+test.log(|vec|) # 100
 bool allInOrder: true
 for i < 100 if i > 0:
-    if vec.get(i) != vec.get(i - 1) + 1:
+    if vec[i] != vec[i - 1] + 1:
         allInOrder = false
 test.log(allInOrder) # true
 
@@ -120,7 +120,7 @@ test.log(allInOrder) # true
 #--- in
 
 var vec: makevec([])
-vec.push(i) for i < 10
+vec.add(i) for i < 10
 test.log(1 in vec) # true
 test.log(-1 in vec) # false
 test.log(9 in vec) # true
@@ -131,7 +131,7 @@ test.log(42 not in vec) # true
 
 var vec: makevec([])
 for i < 10:
-    vec.push(i)
+    vec.add(i)
 test.log(vec[1] + vec[2]) # 3
 var ptr: &vec[3]
 *ptr = 42

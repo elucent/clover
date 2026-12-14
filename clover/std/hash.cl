@@ -18,7 +18,7 @@ Set(T) makeset(type T, T[] items):
     Set(T) set: Set(T)((new Bucket[8]) as own Bucket[], (new T[8]) as own T[], 0)
     set.buckets[i] = Empty for i < 8
     for item in items:
-        set.insert(item)
+        set.add(item)
     return set
 
 type FindResult(type T):
@@ -64,9 +64,9 @@ void Set(T)*.grow(type T):
     entries = (new T[|oldBuckets| * 2]) as own T[]
     size = 0
     for i < |oldBuckets|:
-        this.insert(oldEntries[i]) if oldBuckets[i] is Filled
+        this.add(oldEntries[i]) if oldBuckets[i] is Filled
 
-void Set(T)*.insert(type T, T key):
+void Set(T)*.add(type T, T key):
     use Bucket.*
     use FindResult.*
 
@@ -210,7 +210,7 @@ V* Map(K, V)*.at(type K, type V, K key):
 
 void Map(K, V)*.set(type K, type V, K key, V value):
     var entry: Entry(K, V)(key, value)
-    entries.insert(entry)
+    entries.add(entry)
 
 type MapIterator(type K, type V):
     SetIterator(Entry(K, V)) internal

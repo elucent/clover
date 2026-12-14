@@ -2126,7 +2126,10 @@ namespace clover {
                     assert(entry);
                     entry.setType(ast.type());
                     resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
-                } else if (!ast.child(1).missing() && ast.child(1).kind() != ASTKind::Local && ast.child(1).kind() != ASTKind::Global) {
+                } else if (ast.child(1).kind() == ASTKind::Local || ast.child(1).kind() == ASTKind::Global) {
+                    auto& info = scope->function ? scope->function->locals[ast.child(1).variable()] : scope->module->globals[ast.child(1).variable()];
+                    info.type = ast.type().index;
+                } else if (!ast.child(1).missing()) {
                     // Must be some kind of pattern.
                     if (ast.child(2).missing()) {
                         error(module, ast, "Compound variable declaration must have an initializer.");
@@ -2422,11 +2425,27 @@ namespace clover {
                     resolveChild(module, ctx, refTraits, ast, i, ExpectValue);
                 return ast;
             }
+            case ASTKind::IteratorBinding:
+                resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
+                return ast;
+            case ASTKind::RangeIncrBinding:
+            case ASTKind::RangeDecrBinding:
+                resolveChild(module, ctx, refTraits, ast, 0, ExpectValue);
+                resolveChild(module, ctx, refTraits, ast, 2, ExpectValue);
+                return ast;
+            case ASTKind::For:
+            case ASTKind::ForExpr:
+            case ASTKind::SplatForExpr:
+                // We use the parent scope, and only resolve the binding
+                // groups, which in turn only resolve their input values.
+                for (u32 i = 0; i < ast.arity() - 1; i ++)
+                    ast.setChild(i, resolve(module, ctx, refTraits, scope, some<AST>(ast), ast.child(i), ExpectValue));
+                return ast;
             case ASTKind::Break:
             case ASTKind::Continue:
                 while (scope) {
-                    if (scope->kind == ScopeKind::Block && module->node(scope->owner).kind() == ASTKind::While)
-                        return ast;
+                    if (scope->kind == ScopeKind::Block && isLoop(module->node(scope->owner)))
+                            return ast;
                     if (scope->kind != ScopeKind::Block)
                         break;
                     scope = scope->parent;
@@ -2438,7 +2457,7 @@ namespace clover {
                 for (u32 i = 0; i < ast.arity(); i ++) {
                     assert(ast.child(i).kind() == ASTKind::Break || i == ast.arity() - 1);
                     while (scope) {
-                        if (scope->kind == ScopeKind::Block && module->node(scope->owner).kind() == ASTKind::While) {
+                        if (scope->kind == ScopeKind::Block && isLoop(module->node(scope->owner))) {
                             outermost = module->node(scope->owner).reconstituteOrigin();
                             scope = scope->parent;
                             break;
@@ -2610,10 +2629,7 @@ namespace clover {
                 default:
                     if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global) {
                         auto type = module->varType();
-                        if (ast.function())
-                            ast.setChild(0, module->add(ASTKind::Bind, ast.childOrigin(0), ast.scope(), type, ast.function()->addTemp(type.index), ast.indexedChild(0)));
-                        else
-                            ast.setChild(0, module->add(ASTKind::Bind, ast.childOrigin(0), ast.scope(), type, module->addTemp(type.index), ast.indexedChild(0)));
+                        ast.setChild(0, module->add(ASTKind::Bind, ast.childOrigin(0), ast.scope(), type, module->addTempNode(ast.function(), type), ast.indexedChild(0)));
                     }
                     break;
             }
@@ -2711,6 +2727,20 @@ namespace clover {
             case ASTKind::GenericNamedDecl:
             case ASTKind::GenericStructDecl:
             case ASTKind::GenericUnionDecl:
+                return;
+            case ASTKind::IteratorBinding:
+                validateResolution(module, fn, some<AST>(ast), ast.child(1));
+                return;
+            case ASTKind::RangeIncrBinding:
+            case ASTKind::RangeDecrBinding:
+                validateResolution(module, fn, some<AST>(ast), ast.child(0));
+                validateResolution(module, fn, some<AST>(ast), ast.child(2));
+                return;
+            case ASTKind::For:
+            case ASTKind::ForExpr:
+            case ASTKind::SplatForExpr:
+                for (u32 i = 0; i < ast.arity() - 1; i ++)
+                    validateResolution(module, fn, some<AST>(ast), ast.child(i));
                 return;
             default:
                 break;

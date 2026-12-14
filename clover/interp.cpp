@@ -2,17 +2,6 @@
 #include "clover/value.h"
 
 namespace clover {
-    f64 toFloat(Value v) {
-        auto vk = v.kind();
-        if (vk == Value::Float)
-            return v.f;
-        if (vk == Value::Int)
-            return v.i;
-        if (vk == Value::Unsigned)
-            return v.u;
-        unreachable("Tried to materialize float value from non-float value ", v);
-    }
-
     bool noPreviousErrors() {
         return true;
     }

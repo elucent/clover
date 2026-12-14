@@ -16,7 +16,7 @@ void Vec(T)*.grow(type T):
     buf[:size] = items[:size]
     items = buf as own T[]
 
-void Vec(T)*.push(type T, T item):
+void Vec(T)*.add(type T, T item):
     this.grow() if size + 1 > |items|
     items[size ++] = item
 
@@ -45,7 +45,7 @@ T Vec(T)*.last(type T):
     items[size - 1]
 
 void Vec(T)*.append(type T, iterable):
-    this.push(item) for item in iterable
+    this.add(item) for item in iterable
 
 void Vec(T)*.reverse(type T):
     items[:size].reverse()

@@ -534,7 +534,7 @@ TEST(parse_splat) {
 }
 
 TEST(parse_statement_chaining) {
-    ASSERT_SAME_PARSE("if a while b unless c until d: 42", "(if a (while b (if (not c) (while (not d) 42))))");
+    ASSERT_SAME_PARSE("if a, while b, unless c, until d: 42", "(if a (while b (if (not c) (while (not d) 42))))");
 }
 
 TEST(parse_use) {
@@ -720,8 +720,7 @@ TEST(parse_stub_method_decl) {
 }
 
 TEST(parse_method_decl) {
-    return; // TODO: Revisit method-style function declarations.
-
+    return;
     ASSERT_SAME_PARSE("i32 i32.foo(): x", "(fun i32 (get_field i32 foo) (tuple) missing x)");
     ASSERT_SAME_PARSE("i32 i32*.foo(): x", "(fun i32 (get_field (ptr_type i32) foo) (tuple) missing x)");
     ASSERT_SAME_PARSE("i32 i32*[].foo(): x", "(fun i32 (get_field (slice_type (ptr_type i32)) foo) (tuple) missing x)");
@@ -739,6 +738,48 @@ TEST(parse_method_decl) {
     ASSERT_SAME_PARSE("fun i32*[].foo(): x", "(fun missing (get_field (slice_type (ptr_type i32)) foo) (tuple) missing x)");
     ASSERT_SAME_PARSE("fun i32*[4].foo(): x", "(fun missing (get_field (array_type (ptr_type i32) 4) foo) (tuple) missing x)");
     ASSERT_SAME_PARSE("fun Foo.Bar*(i32).baz(type T, i32 x): x", "(fun missing (get_field (fun_type (ptr_type (get_field Foo Bar)) i32) baz) (tuple (alias T missing missing) (var i32 x missing)) missing x)");
+}
+
+TEST(parse_for_in_loop) {
+    ASSERT_SAME_PARSE("x for x in xs", "(for (iterator_binding x xs missing missing) x)");
+    ASSERT_SAME_PARSE("x for x in foo(y) + 1", "(for (iterator_binding x (+ (call foo y) 1) missing missing) x)");
+    ASSERT_SAME_PARSE("x for (x, y) in foo(y) + 1", "(for (iterator_binding (tuple x y) (+ (call foo y) 1) missing missing) x)");
+    ASSERT_SAME_PARSE("x for Cons(x, y) in foo(y) + 1", "(for (iterator_binding (call Cons x y) (+ (call foo y) 1) missing missing) x)");
+    ASSERT_SAME_PARSE("x for [x, y, ...] in foo(y) + 1", "(for (iterator_binding (list x y (... missing)) (+ (call foo y) 1) missing missing) x)");
+}
+
+TEST(parse_for_loop_break_continue) {
+    ASSERT_SAME_PARSE("x for x in xs if x > 0", "(for (iterator_binding x xs missing (> x 0)) x)");
+    ASSERT_SAME_PARSE("x for x in xs until x < 10", "(for (iterator_binding x xs (< x 10) missing) x)");
+    ASSERT_SAME_PARSE("x for x in xs until x < 10 if x > 0", "(for (iterator_binding x xs (< x 10) (> x 0)) x)");
+    ASSERT_SAME_PARSE("x for x in xs if x > 0 until x < 10", "(for (iterator_binding x xs (< x 10) (> x 0)) x)");
+    ASSERT_SAME_PARSE("x for x in xs unless x > 0", "(for (iterator_binding x xs missing (not (> x 0))) x)");
+    ASSERT_SAME_PARSE("x for x in xs while x < 10", "(for (iterator_binding x xs (not (< x 10)) missing) x)");
+    ASSERT_SAME_PARSE("x for x in xs while x < 10 unless x > 0", "(for (iterator_binding x xs (not (< x 10)) (not (> x 0))) x)");
+    ASSERT_SAME_PARSE("x for x in xs unless x > 0 while x < 10", "(for (iterator_binding x xs (not (< x 10)) (not (> x 0))) x)");
+}
+
+TEST(parse_for_range_loop) {
+    ASSERT_SAME_PARSE("x for 0 < x < 10", "(for (range_incr_binding 0 x 10 false false missing missing) x)");
+    ASSERT_SAME_PARSE("x for 10 >= x >= 0", "(for (range_decr_binding 10 x 0 true true missing missing) x)");
+    ASSERT_SAME_PARSE("x for x < 10", "(for (range_incr_binding 0 x 10 true false missing missing) x)");
+    ASSERT_SAME_PARSE("x for 10 > x", "(for (range_decr_binding 10 x 0 false true missing missing) x)");
+    ASSERT_SAME_PARSE("x for 1 + 2 <= x < 3 * 4 + 5", "(for (range_incr_binding (+ 1 2) x (+ (stars 3 4 1) 5) true false missing missing) x)");
+    ASSERT_SAME_PARSE("x for 3 * 4 + 5 > x >= 1 + 2", "(for (range_decr_binding (+ (stars 3 4 1) 5) x (+ 1 2) false true missing missing) x)");
+    ASSERT_SAME_PARSE("x for 1 + 2 <= x < 3 * 4 + 5 if x % 2 == 0", "(for (range_incr_binding (+ 1 2) x (+ (stars 3 4 1) 5) true false missing (== (% x 2) 0)) x)");
+    ASSERT_SAME_PARSE("x for 3 * 4 + 5 > x >= 1 + 2 if x % 2 == 0", "(for (range_decr_binding (+ (stars 3 4 1) 5) x (+ 1 2) false true missing (== (% x 2) 0)) x)");
+}
+
+TEST(parse_for_multiple_bindings) {
+    ASSERT_SAME_PARSE("(x, y) for x in xs, y in ys", "(for (iterator_binding x xs missing missing) (iterator_binding y ys missing missing) (tuple x y))");
+    ASSERT_SAME_PARSE("(x, y) for x in xs, y in ys, 0 <= z < 10", "(for (iterator_binding x xs missing missing) (iterator_binding y ys missing missing) (range_incr_binding 0 z 10 true false missing missing) (tuple x y))");
+    ASSERT_SAME_PARSE("(x, y) for x in xs unless bar, y in ys if foo", "(for (iterator_binding x xs missing (not bar)) (iterator_binding y ys missing foo) (tuple x y))");
+    ASSERT_SAME_PARSE("(x, y) for x in xs while bar, y in ys until foo", "(for (iterator_binding x xs (not bar) missing) (iterator_binding y ys foo missing) (tuple x y))");
+}
+
+TEST(parse_for_expr) {
+    ASSERT_SAME_PARSE("foo(x for x in xs, 42)", "(call foo (for_expr (iterator_binding x xs missing missing) x) 42)");
+    ASSERT_SAME_PARSE("[1, 2, x + 1 for x < 10]", "(list 1 2 (for_expr (range_incr_binding 0 x 10 true false missing missing) (+ x 1)))");
 }
 
 TEST(parse_postfix_if_before_else) {

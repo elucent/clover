@@ -12,6 +12,21 @@ bool endswith?(i8[] string, i8[] suffix):
     return false if string[|string| - i - 1] != suffix[|suffix| - i - 1] for i < |suffix|
     return true
 
+# String search
+
+i64 indexof(i8[] string, i8[] pattern):
+    for i < |string| - |pattern|:
+        var found: true
+        for j < |pattern|:
+            if string[i + j] != pattern[j]:
+                found = false
+                break
+        return i if found
+    return -1
+
+bool contains(i8[] string, i8[] pattern):
+    return string.indexof(pattern) != -1
+
 # String splitting
 
 type StringSplitter:

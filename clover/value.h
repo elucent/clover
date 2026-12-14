@@ -247,6 +247,17 @@ namespace clover {
         return value;
     }
 
+    inline f64 toFloat(Value v) {
+        auto vk = v.kind();
+        if (vk == Value::Float)
+            return v.f;
+        if (vk == Value::Int)
+            return v.i;
+        if (vk == Value::Unsigned)
+            return v.u;
+        unreachable("Tried to materialize float value from non-float value ", v);
+    }
+
     inline IndexedProps* makeIndices(u32 length) {
         i8* ptr = new i8[sizeof(IndexedProps) + sizeof(Value) * length];
         IndexedProps* props = (IndexedProps*)ptr;

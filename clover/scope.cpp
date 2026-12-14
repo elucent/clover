@@ -685,6 +685,30 @@ namespace clover {
                 computeScopes(module, imports, newScope, ast.child(1));
                 break;
             }
+            case ASTKind::For:
+            case ASTKind::ForExpr:
+            case ASTKind::SplatForExpr: {
+                Scope* newScope = module->addScope(ScopeKind::Block, ast.node, currentScope);
+                ast.setScope(newScope);
+                // Pretty weird. Even though we will eventually want to assign
+                // a scope to these statements, for the time being we want to
+                // assign the current scope to the bindings since the values
+                // they bind evaluate in the parent environment.
+                for (u32 i = 0; i < ast.arity() - 1; i ++)
+                    computeScopes(module, imports, currentScope, ast.child(i));
+                break;
+            }
+            case ASTKind::RangeIncrBinding:
+            case ASTKind::RangeDecrBinding:
+                ast.setScope(currentScope);
+                computeScopes(module, imports, currentScope, ast.child(0));
+                computeScopes(module, imports, currentScope, ast.child(2));
+                break;
+            case ASTKind::IteratorBinding:
+                ast.setScope(currentScope);
+                computeScopes(module, imports, currentScope, ast.child(1));
+                break;
+
             case ASTKind::Then:
                 ast.setScope(currentScope);
                 computeScopes(module, imports, currentScope, ast.child(0));

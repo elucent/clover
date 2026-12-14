@@ -48,10 +48,6 @@ namespace clover {
         // we return fake new indent tokens.
         u32 impliedIndents = 0;
 
-        // How many __iterN variables are in use at the moment. Kind of a hack,
-        // probably all for loop parsing should be replaced.
-        u32 iterationVars = 0;
-
         bool justParsedLine;
 
         constexpr static u64 SkipIfEnclosedMask
@@ -175,8 +171,8 @@ namespace clover {
 
     IndexedAST parsePrimaryNoSuffix(Module* module, TokenVisitor& visitor);
     IndexedAST parsePrimary(Module* module, TokenVisitor& visitor, PermittedSuffixes suffixes);
-    IndexedAST parseExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence = 0);
-    IndexedAST parseExpressionOrJuxtaposition(Module* module, TokenVisitor& visitor, bool allowMultiple, bool allowFunction, bool allowInitializer);
+    IndexedAST parseExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence = 0, bool couldBeStatement = false);
+    IndexedAST parseExpressionOrJuxtaposition(Module* module, TokenVisitor& visitor, bool allowMultiple, bool allowFunction, bool allowInitializer, bool couldBeStatement);
     IndexedAST parseStatementInitial(Module* module, TokenVisitor& visitor);
     IndexedAST parseInlineStatement(Module* module, TokenVisitor& visitor);
     IndexedAST parseStatement(Module* module, TokenVisitor& visitor);
@@ -700,7 +696,7 @@ namespace clover {
                             }
                             argument = module->addInitial(ASTKind::ConstVarDecl, origin(token, init.missing() ? name : init), type, name, init);
                         } else
-                            argument = parseExpressionOrJuxtaposition(module, visitor, false, true, true);
+                            argument = parseExpressionOrJuxtaposition(module, visitor, false, true, true, false);
                         if (visitor.peek().token == PunctuatorColon) {
                             visitor.read();
                             if (!isIdentifier(argument) && argument.kind() != ASTKind::Missing)
@@ -802,8 +798,8 @@ namespace clover {
                         visitor.read();
                         while (!visitor.done() && visitor.peek().token != PunctuatorRightParen) {
                             IndexedAST field = parsePrimaryNoSuffix(module, visitor);
-                            if (!isIdentifier(field) && field.kind() != ASTKind::Missing)
-                                error(module, field, "Expected identifier in field access, found '", snippet(field), "'.");
+                            if (!isIdentifier(field) && field.kind() != ASTKind::Unsigned && field.kind() != ASTKind::Missing)
+                                error(module, field, "Expected identifier or integer constant in field access, found '", snippet(field), "'.");
                             fields.push(field);
                             if (visitor.peek().token == PunctuatorComma)
                                 visitor.read();
@@ -821,9 +817,9 @@ namespace clover {
                         break;
                     }
                     IndexedAST v = parsePrimaryNoSuffix(module, visitor);
-                    if (!isIdentifier(v) && v.kind() != ASTKind::Missing
+                    if (!isIdentifier(v) && v.kind() != ASTKind::Unsigned && v.kind() != ASTKind::Missing
                         && v.kind() != ASTKind::OwnType && v.kind() != ASTKind::UninitType)
-                        error(module, v, "Expected identifier in field access, found '", snippet(v), "'.");
+                        error(module, v, "Expected identifier or integer constant in field access, found '", snippet(v), "'.");
                     ast = module->addInitial(ASTKind::GetField, origin(ast, v), ast, v);
                     break;
                 }
@@ -896,7 +892,7 @@ namespace clover {
     u32 precedences[NumPossibleBinaryOperators];
     bool didInitPrecedences;
 
-    inline bool isBinaryOperator(Symbol symbol) {
+    inline bool isBinaryOperator(Symbol symbol, bool couldBeStatement) {
         constexpr u64 IsBinaryOperatorMask = 0ull
             | 1ull << (OperatorAdd - FirstOperator)
             | 1ull << (OperatorAddAssign - FirstOperator)
@@ -940,11 +936,13 @@ namespace clover {
             | 1ull << (KeywordAnd - FirstOperator)
             | 1ull << (KeywordOr - FirstOperator)
             | 1ull << (KeywordIf - FirstOperator);
-        return symbol.symbol >= FirstOperator && symbol.symbol <= KeywordIf && IsBinaryOperatorMask & (1ull << (symbol.symbol - FirstOperator));
+        constexpr u64 IsBinaryOperatorNonStatementMask = IsBinaryOperatorMask
+            | 1ull << (KeywordFor - FirstOperator);
+        return symbol.symbol >= FirstOperator && symbol.symbol <= KeywordFor && (couldBeStatement ? IsBinaryOperatorMask : IsBinaryOperatorNonStatementMask) & (1ull << (symbol.symbol - FirstOperator));
     }
 
     u32 precedenceOf(Symbol op) {
-        assert(isBinaryOperator(op));
+        assert(isBinaryOperator(op, false)); // false to maximize the things we consider binary operators.
         assert(didInitPrecedences);
         if (op.symbol < FirstOperator || op.symbol > LastKeyword)
             return 0;
@@ -957,7 +955,7 @@ namespace clover {
     };
 
     Associativity associativityOf(Symbol op) {
-        assert(isBinaryOperator(op));
+        assert(isBinaryOperator(op, false));
 
         // Dirty hack time: exponentiation is semantically right-associative,
         // but not included here. This is because the exponentiation operator
@@ -991,14 +989,108 @@ namespace clover {
         return (1ull << (op.symbol - FirstOperator)) & RightAssociativityMask ? RightAssociative : LeftAssociative;
     }
 
-    IndexedAST parsePattern(Module* module, TokenVisitor& visitor) {
+    IndexedAST parsePattern(Module* module, TokenVisitor& visitor, bool couldBeStatement) {
         // Patterns are just expressions...for now. This is kind of gross, it
         // requires that the pattern grammar is a subset of the expression
         // grammar, which means the expression grammar needs to support some
         // weird things like variable declarations in call expressions. We
         // validate and resolve this sort of thing in a later phase once we
         // resolve types.
-        return parseExpressionOrJuxtaposition(module, visitor, false, false, false);
+        return parseExpressionOrJuxtaposition(module, visitor, false, false, false, couldBeStatement);
+    }
+
+    IndexedAST transformExpressionToPattern(Module* module, IndexedAST expression) {
+        // No-op currently. But we might make this significant in the future.
+        return expression;
+    }
+
+    IndexedAST parseBindingGroup(Module* module, TokenVisitor& visitor) {
+        IndexedAST lhs = parseExpression(module, visitor, precedenceOf(OperatorLess) + 1);
+        IndexedAST binding;
+        auto initialOrigin = origin(lhs);
+        auto next = visitor.peek();
+        vec<IndexedAST> children;
+        ASTKind bindingKind;
+        if (next.token == KeywordIn) {
+            IndexedAST pattern = transformExpressionToPattern(module, lhs);
+            visitor.read();
+            IndexedAST items = parseExpression(module, visitor);
+            children.push(pattern, items);
+            bindingKind = ASTKind::IteratorBinding;
+        } else if (next.token == OperatorLess
+            || next.token == OperatorGreater
+            || next.token == OperatorLessEqual
+            || next.token == OperatorGreaterEqual) {
+            bool isDescending = next.token == OperatorGreater || next.token == OperatorGreaterEqual;
+            bool firstInclusive = next.token == OperatorLessEqual || next.token == OperatorGreaterEqual;
+            bindingKind = isDescending ? ASTKind::RangeDecrBinding : ASTKind::RangeIncrBinding;
+            visitor.read();
+
+            IndexedAST middle = parseExpression(module, visitor, precedenceOf(OperatorLess) + 1);
+
+            IndexedAST rhs;
+            bool secondInclusive = false;
+            next = visitor.peek();
+            if (next.token == OperatorLess
+                || next.token == OperatorGreater
+                || next.token == OperatorLessEqual
+                || next.token == OperatorGreaterEqual) {
+                secondInclusive = next.token == OperatorLessEqual || next.token == OperatorGreaterEqual;
+                assert(isDescending == (next.token == OperatorGreater || next.token == OperatorGreaterEqual));
+                visitor.read();
+
+                rhs = parseExpression(module, visitor, precedenceOf(OperatorLess) + 1);
+            } else {
+                if (isDescending) {
+                    secondInclusive = true;
+                    rhs = module->add(ASTKind::Unsigned, Constant::UnsignedConst(0)).positionless();
+                } else {
+                    rhs = middle;
+                    middle = lhs;
+                    secondInclusive = firstInclusive;
+                    firstInclusive = true;
+                    lhs = module->add(ASTKind::Unsigned, Constant::UnsignedConst(0)).positionless();
+                }
+            }
+
+            assert(lhs.kind() != ASTKind::VarDecl);
+            assert(middle.kind() == ASTKind::VarDecl || isIdentifier(middle));
+            assert(rhs.kind() != ASTKind::VarDecl);
+            children.push(lhs, middle, rhs);
+            children.push(module->add(ASTKind::Bool, Constant::BoolConst(firstInclusive)).positionless());
+            children.push(module->add(ASTKind::Bool, Constant::BoolConst(secondInclusive)).positionless());
+        } else {
+            error(module, next, "Unexpected token '", TokenFormat(module, next), "' in for loop binding.");
+            while (!visitor.done() && visitor.peek().token != WhitespaceNewline && visitor.peek().token != PunctuatorColon && visitor.peek().token != PunctuatorComma)
+                visitor.read();
+            return module->add(ASTKind::Error).positionless();
+        }
+
+        IndexedAST breakIf = module->add(ASTKind::Missing).positionless();
+        IndexedAST continueUnless = module->add(ASTKind::Missing).positionless();
+
+        next = visitor.peek();
+        if (next.token == KeywordIf || next.token == KeywordUnless) {
+            visitor.read();
+            continueUnless = parseExpression(module, visitor);
+            continueUnless = next.token == KeywordUnless ? module->addInitial(ASTKind::Not, origin(continueUnless), continueUnless) : continueUnless;
+        }
+
+        next = visitor.peek();
+        if (next.token == KeywordUntil || next.token == KeywordWhile) {
+            visitor.read();
+            breakIf = parseExpression(module, visitor);
+            breakIf = next.token == KeywordWhile ? module->addInitial(ASTKind::Not, origin(breakIf), breakIf) : breakIf;
+        }
+
+        next = visitor.peek();
+        if (continueUnless.missing() && (next.token == KeywordIf || next.token == KeywordUnless)) {
+            visitor.read();
+            continueUnless = parseExpression(module, visitor);
+            continueUnless = next.token == KeywordUnless ? module->addInitial(ASTKind::Not, origin(continueUnless), continueUnless) : continueUnless;
+        }
+
+        return module->addInitial(bindingKind, origin(origin(initialOrigin, children.back()), origin(breakIf, continueUnless)), children, breakIf, continueUnless);
     }
 
     IndexedAST chainRelationalOperators(Module* module, Pos pos, const IndexedAST& lhs, ASTKind op, const IndexedAST& rhs) {
@@ -1015,7 +1107,7 @@ namespace clover {
     }
 
     IndexedAST makeBinary(Module* module, const IndexedAST& lhs, const IndexedToken& op, const IndexedAST& rhs, const IndexedAST& interior, const vec<IndexedAST>& extraChildren) {
-        assert(isBinaryOperator(op.token));
+        assert(isBinaryOperator(op.token, false));
         ASTKind kind;
         switch (op.token.symbol) {
             case OperatorAdd: kind = ASTKind::Add; break;
@@ -1069,6 +1161,9 @@ namespace clover {
             case KeywordIf:
                 // We should only be in this case if we had an inline else block.
                 return module->addInitial(ASTKind::Ternary, origin(lhs, rhs), interior, lhs, rhs);
+            case KeywordFor:
+                // extraChildren holds all binding groups except the last.
+                return module->addInitial(ASTKind::ForExpr, origin(lhs, rhs), extraChildren, rhs, lhs);
             default:
                 unreachable("Not a binary operator");
         }
@@ -1134,11 +1229,11 @@ namespace clover {
         return false;
     }
 
-    pair<IndexedToken, bool> getBinaryOperator(Module* module, TokenVisitor& visitor, bool alreadyMultiline) {
+    pair<IndexedToken, bool> getBinaryOperator(Module* module, TokenVisitor& visitor, bool alreadyMultiline, bool couldBeStatement) {
         if (visitor.peek().token == WhitespaceNewline) {
             if (alreadyMultiline || visitor.peek2().token == WhitespaceIndent) {
                 IndexedToken possibleOp = visitor.peekIgnoringWhitespace();
-                if (isBinaryOperator(possibleOp.token) || possibleOp.token == KeywordElse) {
+                if (isBinaryOperator(possibleOp.token, couldBeStatement) || possibleOp.token == KeywordElse) {
                     visitor.readIgnoringWhitespace(); // Consume newline and any interstitial indentation.
                     if (visitor.peek().token == KeywordNot && visitor.peek2().token == KeywordIn) {
                         visitor.read();
@@ -1163,9 +1258,24 @@ namespace clover {
         return { visitor.peek(), false };
     }
 
-    IndexedAST parseBinary(Module* module, IndexedAST lhs, const IndexedToken& op, TokenVisitor& visitor, bool& didBail, u32& ifOffset, const vec<IndexedAST>& extraChildren, bool isMultiline, u32 minPrecedence = 0) {
+    IndexedAST parseBinary(Module* module, IndexedAST lhs, const IndexedToken& op, TokenVisitor& visitor, bool& didBail, u32& ifOffset, vec<IndexedAST>& extraChildren, bool isMultiline, bool couldBeStatement, u32 minPrecedence = 0) {
         u32 operatorOffset = visitor.offset - 1;
-        IndexedAST rhs = parsePostfix(module, visitor);
+
+        IndexedAST rhs;
+        if (op.token == KeywordFor) {
+            // For has special parsing, where we parse any number of binding
+            // groups. Infix for expressions can only associate with further
+            // for expressions, so we can simply treat the binding groups as
+            // our rhs and continue.
+            assert(!couldBeStatement);
+            rhs = parseBindingGroup(module, visitor);
+            // while (visitor.peek().token == PunctuatorComma) {
+            //     extraChildren.push(rhs);
+            //     visitor.read();
+            //     rhs = parseBindingGroup(module, visitor);
+            // }
+        } else
+            rhs = parsePostfix(module, visitor);
 
         if (rhs.kind() == ASTKind::List && (op.token == OperatorMul || op.token == OperatorExp)) {
             // It's invalid to actually multiply a list with anything, so this
@@ -1174,16 +1284,16 @@ namespace clover {
             // construction.
             lhs = makeBinary(module, lhs, op, rhs, IndexedAST(), extraChildren);
             lhs = parsePrimarySuffix(module, visitor, lhs, AllowAnySuffix);
-            auto possibleOp = getBinaryOperator(module, visitor, isMultiline);
+            auto possibleOp = getBinaryOperator(module, visitor, isMultiline, couldBeStatement);
             IndexedToken op = possibleOp.first;
-            if (isBinaryOperator(op.token)) {
+            if (isBinaryOperator(op.token, couldBeStatement)) {
                 visitor.read();
-                return parseBinary(module, lhs, op, visitor, didBail, ifOffset, extraChildren, isMultiline || possibleOp.second);
+                return parseBinary(module, lhs, op, visitor, didBail, ifOffset, extraChildren, isMultiline || possibleOp.second, couldBeStatement, minPrecedence);
             } else
                 return lhs;
         }
 
-        auto possibleNextOp = getBinaryOperator(module, visitor, isMultiline);
+        auto possibleNextOp = getBinaryOperator(module, visitor, isMultiline, couldBeStatement);
         IndexedToken nextOp = possibleNextOp.first;
         isMultiline = possibleNextOp.second || isMultiline;
         IndexedAST interior;
@@ -1193,14 +1303,14 @@ namespace clover {
             while (nextOp.token != KeywordElse) {
                 if (visitor.peek().token == WhitespaceNewline)
                     goto parseBinary_ifBail;
-                if (!isBinaryOperator(nextOp.token))
+                if (!isBinaryOperator(nextOp.token, couldBeStatement))
                     goto parseBinary_ifBail;
                 if (precedenceOf(nextOp.token) > precedenceOf(op.token)) {
                     visitor.read();
-                    rhs = parseBinary(module, rhs, nextOp, visitor, didBail, ifOffset, nextExtraChildren, precedenceOf(KeywordIf));
+                    rhs = parseBinary(module, rhs, nextOp, visitor, didBail, ifOffset, nextExtraChildren, couldBeStatement, precedenceOf(KeywordIf));
                     if (visitor.done())
                         goto parseBinary_ifBail;
-                    possibleNextOp = getBinaryOperator(module, visitor, isMultiline);
+                    possibleNextOp = getBinaryOperator(module, visitor, isMultiline, couldBeStatement);
                     nextOp = possibleNextOp.first;
                     isMultiline = possibleNextOp.second || isMultiline;
                 } else
@@ -1249,7 +1359,7 @@ namespace clover {
                 return makeBinary(module, lhs, op, rhs, interior, extraChildren); // Means rhs is a primary expression.
             }
         }
-        if (!isBinaryOperator(nextOp.token) || precedenceOf(nextOp.token) < minPrecedence)
+        if (!isBinaryOperator(nextOp.token, couldBeStatement) || precedenceOf(nextOp.token) < minPrecedence)
             return makeBinary(module, lhs, op, rhs, interior, extraChildren);
 
         if (!alreadyReadNextOp)
@@ -1257,9 +1367,9 @@ namespace clover {
         u32 opPrecedence = precedenceOf(op.token), nextPrecedence = precedenceOf(nextOp.token);
         Associativity assoc = associativityOf(op.token);
         if (opPrecedence > nextPrecedence || (opPrecedence == nextPrecedence && assoc == LeftAssociative))
-            return parseBinary(module, makeBinary(module, lhs, op, rhs, interior, extraChildren), nextOp, visitor, didBail, ifOffset, nextExtraChildren, isMultiline);
+            return parseBinary(module, makeBinary(module, lhs, op, rhs, interior, extraChildren), nextOp, visitor, didBail, ifOffset, nextExtraChildren, isMultiline, couldBeStatement, minPrecedence);
         else
-            return makeBinary(module, lhs, op, parseBinary(module, rhs, nextOp, visitor, didBail, ifOffset, nextExtraChildren, isMultiline), interior, extraChildren);
+            return makeBinary(module, lhs, op, parseBinary(module, rhs, nextOp, visitor, didBail, ifOffset, nextExtraChildren, isMultiline, couldBeStatement, minPrecedence), interior, extraChildren);
     }
 
     void consumeNewlines(TokenVisitor& visitor) {
@@ -1300,11 +1410,11 @@ namespace clover {
         return module->addInitial(ASTKind::Do, origin(newline, items.back()), items);
     }
 
-    IndexedAST parseExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence) {
+    IndexedAST parseExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence, bool couldBeStatement) {
         IndexedAST ast = parsePostfix(module, visitor);
-        auto possibleOp = getBinaryOperator(module, visitor, false);
+        auto possibleOp = getBinaryOperator(module, visitor, false, couldBeStatement);
         IndexedToken op = possibleOp.first;
-        if (isBinaryOperator(op.token) && precedenceOf(op.token) >= minPrecedence) {
+        if (isBinaryOperator(op.token, couldBeStatement) && precedenceOf(op.token) >= minPrecedence) {
             visitor.read();
             vec<IndexedAST> extraChildren;
             if (processPossiblePointerType(module, ast, op, visitor, extraChildren))
@@ -1313,7 +1423,7 @@ namespace clover {
             bool didBail = false;
             u32 ifOffset = 0;
             u32 savedDedents = visitor.dedentsToIgnore, savedIndents = visitor.impliedIndents;
-            ast = parseBinary(module, ast, op, visitor, didBail, ifOffset, extraChildren, possibleOp.second, minPrecedence);
+            ast = parseBinary(module, ast, op, visitor, didBail, ifOffset, extraChildren, possibleOp.second, couldBeStatement, minPrecedence);
 
             // TODO: Maybe don't backtrack if we ran into a parse error exploring past the `if`.
             if UNLIKELY(didBail) {
@@ -1440,7 +1550,15 @@ namespace clover {
         return module->addInitial(ASTKind::Tuple, origin(raises, raisedTypes.back()), raisedTypes);
     }
 
-    IndexedAST parseBlockOrChain(Module* module, TokenVisitor& visitor, const char* statementKind, bool allowMissing) {
+    constexpr u64 FollowSetForChain = 0ull
+        | 1ull << (KeywordIf - FirstKeyword)
+        | 1ull << (KeywordUnless - FirstKeyword)
+        | 1ull << (KeywordWhile - FirstKeyword)
+        | 1ull << (KeywordUntil - FirstKeyword)
+        | 1ull << (KeywordFor - FirstKeyword)
+        | 1ull << (KeywordMatch - FirstKeyword);
+
+    IndexedAST parseBlockOrChain(Module* module, TokenVisitor& visitor, const char* statementKind, bool allowMissing, bool requireComma = true) {
         // For a couple statement types, we allow them to be followed by any
         // of:
         //  - a colon and an inline statement,
@@ -1453,18 +1571,13 @@ namespace clover {
         // This function handles detecting the chained case and returning the
         // overall interior block.
 
-        constexpr u64 followSetForChain = 0ull
-            | 1ull << (KeywordIf - FirstKeyword)
-            | 1ull << (KeywordUnless - FirstKeyword)
-            | 1ull << (KeywordWhile - FirstKeyword)
-            | 1ull << (KeywordUntil - FirstKeyword)
-            | 1ull << (KeywordFor - FirstKeyword)
-            | 1ull << (KeywordMatch - FirstKeyword);
-
-        auto token = visitor.peek();
-        if (token.token.symbol >= FirstKeyword
-            && token.token.symbol <= LastKeyword
-            && (followSetForChain & (1ull << (token.token.symbol - FirstKeyword)))) {
+        auto token = visitor.peek(), token2 = requireComma ? visitor.peek2() : token;
+        if ((!requireComma || token.token == PunctuatorComma)
+            && token2.token.symbol >= FirstKeyword
+            && token2.token.symbol <= LastKeyword
+            && (FollowSetForChain & (1ull << (token2.token.symbol - FirstKeyword)))) {
+            if (requireComma)
+                visitor.read(); // Consume comma.
             return parseStatement(module, visitor);
         }
 
@@ -1559,7 +1672,7 @@ namespace clover {
             IndexedAST raises = module->add(ASTKind::Missing).positionless();
             if (visitor.peek().token == KeywordRaises)
                 raises = parseRaisesDeclaration(module, visitor);
-            IndexedAST body = parseBlockOrChain(module, visitor, "function declaration", true);
+            IndexedAST body = parseBlockOrChain(module, visitor, "function declaration", true, false);
             return module->addInitial(ASTKind::FunDecl, origin(declaratorPos, body), prefixType, signature.indexedChild(0), module->addInitial(ASTKind::Tuple, origin(lparen, rparen), arguments), raises, body);
         } else if (signature.kind() == ASTKind::CallMethod) {
             // Method-style function decl.
@@ -1600,8 +1713,8 @@ namespace clover {
         return module->add(ASTKind::Error).positionless();
     }
 
-    IndexedAST parseExpressionOrJuxtaposition(Module* module, TokenVisitor& visitor, bool allowMultiple, bool allowFunction, bool allowInitializer) {
-        IndexedAST ast = parseExpression(module, visitor);
+    IndexedAST parseExpressionOrJuxtaposition(Module* module, TokenVisitor& visitor, bool allowMultiple, bool allowFunction, bool allowInitializer, bool couldBeStatement) {
+        IndexedAST ast = parseExpression(module, visitor, 0, couldBeStatement);
         if (visitor.done())
             return ast;
 
@@ -1821,7 +1934,7 @@ namespace clover {
             }
             case KeywordDel: {
                 visitor.read();
-                auto expr = parseExpression(module, visitor);
+                auto expr = parseExpression(module, visitor, 0, true);
                 return module->addInitial(ASTKind::Del, origin(token, expr), expr);
             }
             case KeywordReturn: {
@@ -1841,12 +1954,12 @@ namespace clover {
                         && followSetForEmptyReturn & (1ull << (next.token.symbol - FirstKeyword)));
                 if (isEmptyReturn)
                     return module->addInitial(ASTKind::Return, origin(token), Missing);
-                auto expr = parseExpression(module, visitor);
+                auto expr = parseExpression(module, visitor, 0, true);
                 return module->addInitial(ASTKind::Return, origin(token, expr), expr);
             }
             case KeywordRaise: {
                 visitor.read();
-                auto expr = parseExpression(module, visitor);
+                auto expr = parseExpression(module, visitor, 0, true);
                 return module->addInitial(ASTKind::Raise, origin(token, expr), expr);
             }
             case KeywordAlias: {
@@ -1866,7 +1979,7 @@ namespace clover {
                     return module->add(ASTKind::Error).positionless();
                 } else
                     visitor.read();
-                IndexedAST init = parseExpression(module, visitor);
+                IndexedAST init = parseExpression(module, visitor, 0, true);
 
                 decls.push(module->addInitial(ASTKind::AliasDecl, origin(token, init), name, parameters, init));
                 while (visitor.peek().token == PunctuatorComma) {
@@ -1905,7 +2018,7 @@ namespace clover {
                 // is a destructuring assignment or a function definition. We
                 // choose to always make it a function definition and preclude
                 // destructuring assignment for constant declarations.
-                IndexedAST pattern = kind == ASTKind::ConstVarDecl ? parseIdentifier(module, visitor) : parsePattern(module, visitor);
+                IndexedAST pattern = kind == ASTKind::ConstVarDecl ? parseIdentifier(module, visitor) : parsePattern(module, visitor, true);
 
                 if (kind == ASTKind::ConstVarDecl && visitor.peek().token == PunctuatorLeftParen) {
                     // Constant function.
@@ -1922,7 +2035,7 @@ namespace clover {
                         IndexedAST value = module->add(ASTKind::Missing).positionless();
                         if (visitor.peek().token == PunctuatorColon) {
                             visitor.read();
-                            value = parseExpression(module, visitor);
+                            value = parseExpression(module, visitor, 0, true);
                         }
                         params.push(module->addInitial(ASTKind::ConstVarDecl, origin(token, value.missing() ? id : value), id, value));
                         if (visitor.peek().token == PunctuatorComma)
@@ -1967,7 +2080,7 @@ namespace clover {
                 while (visitor.peek().token == PunctuatorComma) {
                     visitor.readIgnoringWhitespace();
                     namePos = visitor.peek().pos;
-                    pattern = parsePattern(module, visitor);
+                    pattern = parsePattern(module, visitor, true);
                     if (visitor.peek().token == PunctuatorColon) {
                         visitor.read();
                         init = parseExpression(module, visitor);
@@ -2011,360 +2124,246 @@ namespace clover {
             case KeywordUse:
                 return parseUse(module, visitor);
             default:
-                return parseExpressionOrJuxtaposition(module, visitor, true, true, true);
+                return parseExpressionOrJuxtaposition(module, visitor, true, true, true, true);
         }
     }
 
-    IndexedAST transformExpressionToPattern(Module* module, IndexedAST expression) {
-        // No-op currently. But we might make this significant in the future.
-        return expression;
-    }
+    // enum class BindingKind {
+    //     Error,
+    //     In,                 // for x in xs
+    //     RangeIncreasing,    // for 0 <= x < 10
+    //     RangeDecreasing     // for 10 > x >= 0
+    // };
 
-    enum class BindingKind {
-        Error,
-        In,                 // for x in xs
-        RangeIncreasing,    // for 0 <= x < 10
-        RangeDecreasing     // for 10 > x >= 0
-    };
+    // struct BindingGroup {
+    //     BindingKind kind;
+    //     u32 firstToken, lastToken;
+    //     Pos pos;
+    //     union {
+    //         struct { ASTWord pattern, items; u32 patternPos, itemsPos; };
+    //         struct { ASTWord low, var, high; u32 lowPos, varPos, highPos; bool lowInclusive, highInclusive; };
+    //     };
+    //     ASTWord breakIf, continueUnless;
+    //     u32 breakIfPos, continueUnlessPos;
+    //     bool hasBreakIf, hasContinueUnless;
+    // };
 
-    struct BindingGroup {
-        BindingKind kind;
-        u32 firstToken, lastToken;
-        Pos pos;
-        union {
-            struct { ASTWord pattern, items; u32 patternPos, itemsPos; };
-            struct { ASTWord low, var, high; u32 lowPos, varPos, highPos; bool lowInclusive, highInclusive; };
-        };
-        ASTWord breakIf, continueUnless;
-        u32 breakIfPos, continueUnlessPos;
-        bool hasBreakIf, hasContinueUnless;
-    };
+    // struct ForLoop {
+    //     vec<BindingGroup, 2> bindings;
+    // };
 
-    struct ForLoop {
-        vec<BindingGroup, 2> bindings;
-    };
+    // IndexedAST parseForLoop(Module* module, TokenVisitor& visitor, const IndexedToken& token, IndexedAST preParsedBody, bool isPostfix) {
+    //     vec<IndexedAST> bindings;
+    //     bindings.push(parseBindingGroup(module, visitor));
+    //     // while (visitor.peek().token == PunctuatorComma) {
+    //     //     visitor.readIgnoringWhitespace();
+    //     //     bindings.push(parseBindingGroup(module, visitor));
+    //     // }
 
-    BindingGroup parseBindingGroup(Module* module, TokenVisitor& visitor) {
-        IndexedAST lhs = parsePrimary(module, visitor, AllowAnySuffix);
-        BindingGroup binding;
-        binding.firstToken = lhs.first;
-        auto next = visitor.peek();
-        binding.pos = next.pos;
-        if (next.token == KeywordIn) {
-            IndexedAST pattern = transformExpressionToPattern(module, lhs);
-            visitor.read();
-            IndexedAST items = parseExpression(module, visitor);
-            binding.pattern = pattern.asOperand();
-            binding.patternPos = pattern.first;
-            binding.items = items.asOperand();
-            binding.itemsPos = items.first;
-            binding.kind = BindingKind::In;
-            binding.lastToken = items.last;
-        } else if (next.token == OperatorLess
-            || next.token == OperatorGreater
-            || next.token == OperatorLessEqual
-            || next.token == OperatorGreaterEqual) {
-            bool isDescending = next.token == OperatorGreater || next.token == OperatorGreaterEqual;
-            bool firstInclusive = next.token == OperatorLessEqual || next.token == OperatorGreaterEqual;
-            binding.kind = isDescending ? BindingKind::RangeDecreasing : BindingKind::RangeIncreasing;
-            visitor.read();
+    //     auto prevBindings = visitor.iterationVars;
+    //     visitor.iterationVars += bindings.size();
 
-            IndexedAST middle = parseExpression(module, visitor, precedenceOf(OperatorLess) + 1);
-            binding.lastToken = middle.last;
+    //     IndexedAST body = preParsedBody;
+    //     if (!isPostfix)
+    //         body = parseBlockOrChain(module, visitor, "for loop", false);
 
-            IndexedAST rhs;
-            bool secondInclusive = false;
-            next = visitor.peek();
-            if (next.token == OperatorLess
-                || next.token == OperatorGreater
-                || next.token == OperatorLessEqual
-                || next.token == OperatorGreaterEqual) {
-                secondInclusive = next.token == OperatorLessEqual || next.token == OperatorGreaterEqual;
-                assert(isDescending == (next.token == OperatorGreater || next.token == OperatorGreaterEqual));
-                visitor.read();
+    //     vec<IndexedAST> seq;
 
-                rhs = parseExpression(module, visitor, precedenceOf(OperatorLess) + 1);
-                binding.lastToken = rhs.last;
-            } else {
-                if (isDescending) {
-                    secondInclusive = true;
-                    rhs = module->add(ASTKind::Unsigned, Constant::UnsignedConst(0)).positionless();
-                } else {
-                    rhs = middle;
-                    middle = lhs;
-                    secondInclusive = firstInclusive;
-                    firstInclusive = true;
-                    lhs = module->add(ASTKind::Unsigned, Constant::UnsignedConst(0)).positionless();
-                }
-            }
+    //     // First, we set up all our iterators.
 
-            assert(lhs.kind() != ASTKind::VarDecl);
-            assert(middle.kind() == ASTKind::VarDecl || isIdentifier(middle));
-            assert(rhs.kind() != ASTKind::VarDecl);
-            binding.var = middle.asOperand();
-            binding.varPos = middle.first;
-            binding.low = isDescending ? rhs.asOperand() : lhs.asOperand();
-            binding.lowPos = isDescending ? rhs.first : lhs.first;
-            binding.high = isDescending ? lhs.asOperand() : rhs.asOperand();
-            binding.highPos = isDescending ? lhs.first : rhs.first;
-            binding.lowInclusive = isDescending ? secondInclusive : firstInclusive;
-            binding.highInclusive = isDescending ? firstInclusive : secondInclusive;
-        } else {
-            error(module, next, "Unexpected token '", TokenFormat(module, next), "' in for loop binding.");
-            while (visitor.peek().token != WhitespaceNewline && visitor.peek().token != PunctuatorColon)
-                visitor.read();
-            binding.kind = BindingKind::Error;
-        }
+    //     for (const auto& [i, binding] : enumerate(bindings)) switch (binding.kind) {
+    //         case BindingKind::Error:
+    //             break;
+    //         case BindingKind::In: {
+    //             array<i8, 64> buffer;
+    //             auto name = prints(buffer, "__iter", prevBindings + i);
+    //             seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)),
+    //                 module->addInitial(ASTKind::CallMethod, origin(binding.firstToken, binding.lastToken), Identifier(MethodIter), module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos))));
+    //             binding.items = seq.back().child(1).asOperand();
+    //             break;
+    //         }
+    //         case BindingKind::RangeDecreasing: {
+    //             array<i8, 64> buffer;
+    //             auto name = prints(buffer, "__iter", prevBindings + i);
+    //             IndexedAST init = module->fromOperand(binding.high).reconstituteOrigin(binding.highPos);
+    //             if (!binding.highInclusive)
+    //                 init = module->addInitial(ASTKind::Sub, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
+    //             seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), init));
+    //             binding.high = seq.back().child(1).asOperand();
+    //             name = prints(buffer, "__end", prevBindings + i);
+    //             seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos)));
+    //             binding.low = seq.back().child(1).asOperand();
+    //             break;
+    //         }
+    //         case BindingKind::RangeIncreasing: {
+    //             array<i8, 64> buffer;
+    //             auto name = prints(buffer, "__iter", prevBindings + i);
+    //             IndexedAST init = module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos);
+    //             if (!binding.lowInclusive)
+    //                 init = module->addInitial(ASTKind::Add, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
+    //             seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), init));
+    //             binding.low = seq.back().child(1).asOperand();
+    //             name = prints(buffer, "__end", prevBindings + i);
+    //             seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), module->fromOperand(binding.high).reconstituteOrigin(binding.highPos)));
+    //             binding.high = seq.back().child(1).asOperand();
+    //             break;
+    //         }
+    //     }
 
-        binding.hasBreakIf = binding.hasContinueUnless = false;
+    //     // Next, we set up our top-level condition.
 
-        next = visitor.peek();
-        if (next.token == KeywordIf || next.token == KeywordUnless) {
-            visitor.read();
-            IndexedAST condition = parseExpression(module, visitor);
-            condition = next.token == KeywordUnless ? module->addInitial(ASTKind::Not, origin(condition), condition) : condition;
-            binding.continueUnless = condition.asOperand();
-            binding.continueUnlessPos = condition.first;
-            binding.hasContinueUnless = true;
-            binding.lastToken = condition.last;
-        }
+    //     vec<IndexedAST> conditions;
+    //     for (const auto& binding : bindings) {
+    //         switch (binding.kind) {
+    //             case BindingKind::Error:
+    //                 conditions.push(module->add(
+    //                     ASTKind::Bool,
+    //                     Constant::BoolConst(true)).withOrigin(binding.firstToken, binding.lastToken)
+    //                 );
+    //                 break;
+    //             case BindingKind::In:
+    //                 conditions.push(module->addInitial(
+    //                     ASTKind::Not,
+    //                     origin(binding.firstToken, binding.lastToken),
+    //                     module->addInitial(
+    //                         ASTKind::CallMethod,
+    //                         origin(binding.firstToken, binding.lastToken),
+    //                         Identifier(MethodDone),
+    //                         module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos)
+    //                     )
+    //                 ));
+    //                 break;
+    //             case BindingKind::RangeDecreasing:
+    //                 conditions.push(module->addInitial(
+    //                     binding.lowInclusive ? ASTKind::GreaterEq : ASTKind::Greater,
+    //                     origin(binding.firstToken, binding.lastToken),
+    //                     module->fromOperand(binding.high).reconstituteOrigin(binding.highPos),
+    //                     module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos)
+    //                 ));
+    //                 break;
+    //             case BindingKind::RangeIncreasing:
+    //                 conditions.push(module->addInitial(
+    //                     binding.highInclusive ? ASTKind::LessEq : ASTKind::Less,
+    //                     origin(binding.firstToken, binding.lastToken),
+    //                     module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos),
+    //                     module->fromOperand(binding.high).reconstituteOrigin(binding.highPos)
+    //                 ));
+    //                 break;
+    //         }
+    //     }
+    //     assert(conditions.size() > 0);
+    //     IndexedAST condition = conditions[0];
+    //     for (u32 i = 1; i < conditions.size(); i ++)
+    //         condition = module->addInitial(ASTKind::And, origin(condition, conditions[i]), condition, conditions[i]);
 
-        next = visitor.peek();
-        if (next.token == KeywordUntil || next.token == KeywordWhile) {
-            visitor.read();
-            IndexedAST condition = parseExpression(module, visitor);
-            condition = next.token == KeywordWhile ? module->addInitial(ASTKind::Not, origin(condition), condition) : condition;
-            binding.breakIf = condition.asOperand();
-            binding.breakIfPos = condition.first;
-            binding.hasBreakIf = true;
-            binding.lastToken = condition.last;
-        }
+    //     // Now we're going to build the actual body of the loop. We start by
+    //     // introducing declarations for any named bindings we have. If any of
+    //     // these bindings have an until or while clause, we break if that
+    //     // condition fails immediately after initializing the corresponding
+    //     // binding.
 
-        return binding;
-    }
+    //     vec<IndexedAST> bodyStmts;
 
-    IndexedAST parseForLoop(Module* module, TokenVisitor& visitor, const IndexedToken& token, IndexedAST preParsedBody, bool isPostfix) {
-        vec<BindingGroup> bindings;
-        bindings.push(parseBindingGroup(module, visitor));
-        while (visitor.peek().token == PunctuatorComma) {
-            visitor.readIgnoringWhitespace();
-            bindings.push(parseBindingGroup(module, visitor));
-        }
+    //     for (const auto& binding : bindings) {
+    //         switch (binding.kind) {
+    //             case BindingKind::Error:
+    //                 break;
+    //             case BindingKind::In:
+    //                 bodyStmts.push(module->addInitial(
+    //                     ASTKind::VarDecl,
+    //                     origin(binding.firstToken, binding.lastToken),
+    //                     Missing,
+    //                     module->fromOperand(binding.pattern).reconstituteOrigin(binding.patternPos),
+    //                     module->addInitial(
+    //                         ASTKind::CallMethod,
+    //                         origin(binding.firstToken, binding.lastToken),
+    //                         Identifier(MethodPeek),
+    //                         module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos)
+    //                     )
+    //                 ));
+    //                 break;
+    //             case BindingKind::RangeDecreasing:
+    //                 bodyStmts.push(module->addInitial(
+    //                     ASTKind::VarDecl,
+    //                     origin(binding.firstToken, binding.lastToken),
+    //                     Missing,
+    //                     module->fromOperand(binding.var).reconstituteOrigin(binding.varPos),
+    //                     module->fromOperand(binding.high).reconstituteOrigin(binding.highPos)
+    //                 ));
+    //                 break;
+    //             case BindingKind::RangeIncreasing:
+    //                 bodyStmts.push(module->addInitial(
+    //                     ASTKind::VarDecl,
+    //                     origin(binding.firstToken, binding.lastToken),
+    //                     Missing,
+    //                     module->fromOperand(binding.var).reconstituteOrigin(binding.varPos),
+    //                     module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos)
+    //                 ));
+    //                 break;
+    //         }
+    //         if (binding.hasBreakIf)
+    //             bodyStmts.push(module->addInitial(ASTKind::If, origin(binding.firstToken, binding.lastToken), module->fromOperand(binding.breakIf).reconstituteOrigin(binding.breakIfPos), module->addInitial(ASTKind::Break, origin(binding.firstToken, binding.lastToken))));
+    //     }
 
-        auto prevBindings = visitor.iterationVars;
-        visitor.iterationVars += bindings.size();
+    //     // Now we construct the body. This will be the original lexical body of
+    //     // the loop, plus if statements wrapping it for each if or unless
+    //     // clause in the binding groups, in reverse order.
 
-        IndexedAST body = preParsedBody;
-        if (!isPostfix) {
-            if (visitor.peek().token != PunctuatorColon) {
-                error(module, visitor.peek(), "Expected colon ':' in for loop statement, found '", TokenFormat(module, visitor.peek()), "'.");
-                visitor.readUpToAndIncluding(WhitespaceNewline);
-                return module->add(ASTKind::Error).positionless();
-            }
-            visitor.read();
-            if (visitor.done() || visitor.peek().token == WhitespaceNewline)
-                body = parseBlock(module, visitor);
-            else
-                body = parseStatement(module, visitor);
-        }
+    //     for (const auto& binding : reversed(bindings)) if (binding.hasContinueUnless)
+    //         body = module->addInitial(ASTKind::If, origin(binding.firstToken, binding.lastToken), module->fromOperand(binding.continueUnless).reconstituteOrigin(binding.continueUnlessPos), body);
 
-        vec<IndexedAST> seq;
+    //     bodyStmts.push(body);
 
-        // First, we set up all our iterators.
+    //     // Finally, we add the update step, bumping each binding group's
+    //     // iterator for the next iteration.
 
-        for (const auto& [i, binding] : enumerate(bindings)) switch (binding.kind) {
-            case BindingKind::Error:
-                break;
-            case BindingKind::In: {
-                array<i8, 64> buffer;
-                auto name = prints(buffer, "__iter", prevBindings + i);
-                seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)),
-                    module->addInitial(ASTKind::CallMethod, origin(binding.firstToken, binding.lastToken), Identifier(MethodIter), module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos))));
-                binding.items = seq.back().child(1).asOperand();
-                break;
-            }
-            case BindingKind::RangeDecreasing: {
-                array<i8, 64> buffer;
-                auto name = prints(buffer, "__iter", prevBindings + i);
-                IndexedAST init = module->fromOperand(binding.high).reconstituteOrigin(binding.highPos);
-                if (!binding.highInclusive)
-                    init = module->addInitial(ASTKind::Sub, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
-                seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), init));
-                binding.high = seq.back().child(1).asOperand();
-                name = prints(buffer, "__end", prevBindings + i);
-                seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos)));
-                binding.low = seq.back().child(1).asOperand();
-                break;
-            }
-            case BindingKind::RangeIncreasing: {
-                array<i8, 64> buffer;
-                auto name = prints(buffer, "__iter", prevBindings + i);
-                IndexedAST init = module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos);
-                if (!binding.lowInclusive)
-                    init = module->addInitial(ASTKind::Add, origin(binding.firstToken, binding.lastToken), init, Constant::UnsignedConst(1));
-                seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), init));
-                binding.low = seq.back().child(1).asOperand();
-                name = prints(buffer, "__end", prevBindings + i);
-                seq.push(module->addInitial(ASTKind::VarDecl, origin(binding.firstToken, binding.lastToken), Missing, Identifier(module->sym(name)), module->fromOperand(binding.high).reconstituteOrigin(binding.highPos)));
-                binding.high = seq.back().child(1).asOperand();
-                break;
-            }
-        }
+    //     for (const auto& binding : bindings) switch (binding.kind) {
+    //         case BindingKind::Error:
+    //             break;
+    //         case BindingKind::In:
+    //             bodyStmts.push(module->addInitial(
+    //                 ASTKind::Assign,
+    //                 origin(binding.firstToken, binding.lastToken),
+    //                 module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos),
+    //                 module->addInitial(
+    //                     ASTKind::CallMethod,
+    //                     origin(binding.firstToken, binding.lastToken),
+    //                     Identifier(MethodNext),
+    //                     module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos)
+    //                 )
+    //             ));
+    //             break;
+    //         case BindingKind::RangeDecreasing:
+    //             bodyStmts.push(module->addInitial(
+    //                 ASTKind::SubEq,
+    //                 origin(binding.firstToken, binding.lastToken),
+    //                 module->fromOperand(binding.high).reconstituteOrigin(binding.highPos),
+    //                 module->add(ASTKind::Unsigned, Constant::UnsignedConst(1))
+    //             ));
+    //             break;
+    //         case BindingKind::RangeIncreasing:
+    //             bodyStmts.push(module->addInitial(
+    //                 ASTKind::AddEq,
+    //                 origin(binding.firstToken, binding.lastToken),
+    //                 module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos),
+    //                 module->add(ASTKind::Unsigned, Constant::UnsignedConst(1))
+    //             ));
+    //             break;
+    //     }
 
-        // Next, we set up our top-level condition.
+    //     // We construct the loop from the condition and body statements.
 
-        vec<IndexedAST> conditions;
-        for (const auto& binding : bindings) {
-            switch (binding.kind) {
-                case BindingKind::Error:
-                    conditions.push(module->add(
-                        ASTKind::Bool,
-                        Constant::BoolConst(true)).withOrigin(binding.firstToken, binding.lastToken)
-                    );
-                    break;
-                case BindingKind::In:
-                    conditions.push(module->addInitial(
-                        ASTKind::Not,
-                        origin(binding.firstToken, binding.lastToken),
-                        module->addInitial(
-                            ASTKind::CallMethod,
-                            origin(binding.firstToken, binding.lastToken),
-                            Identifier(MethodDone),
-                            module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos)
-                        )
-                    ));
-                    break;
-                case BindingKind::RangeDecreasing:
-                    conditions.push(module->addInitial(
-                        binding.lowInclusive ? ASTKind::GreaterEq : ASTKind::Greater,
-                        origin(binding.firstToken, binding.lastToken),
-                        module->fromOperand(binding.high).reconstituteOrigin(binding.highPos),
-                        module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos)
-                    ));
-                    break;
-                case BindingKind::RangeIncreasing:
-                    conditions.push(module->addInitial(
-                        binding.highInclusive ? ASTKind::LessEq : ASTKind::Less,
-                        origin(binding.firstToken, binding.lastToken),
-                        module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos),
-                        module->fromOperand(binding.high).reconstituteOrigin(binding.highPos)
-                    ));
-                    break;
-            }
-        }
-        assert(conditions.size() > 0);
-        IndexedAST condition = conditions[0];
-        for (u32 i = 1; i < conditions.size(); i ++)
-            condition = module->addInitial(ASTKind::And, origin(condition, conditions[i]), condition, conditions[i]);
+    //     IndexedAST bodyBlock;
+    //     if (bodyStmts.size() > 0)
+    //         bodyBlock = module->addInitial(ASTKind::Do, origin(token, bodyStmts.back()), bodyStmts);
+    //     else
+    //         bodyBlock = module->addInitial(ASTKind::Do, origin(token), bodyStmts);
+    //     IndexedAST loop = module->addInitial(ASTKind::While, origin(token, bodyBlock), condition, bodyBlock);
 
-        // Now we're going to build the actual body of the loop. We start by
-        // introducing declarations for any named bindings we have. If any of
-        // these bindings have an until or while clause, we break if that
-        // condition fails immediately after initializing the corresponding
-        // binding.
+    //     // Then combine the loop with the initialization statements in a Do.
 
-        vec<IndexedAST> bodyStmts;
-
-        for (const auto& binding : bindings) {
-            switch (binding.kind) {
-                case BindingKind::Error:
-                    break;
-                case BindingKind::In:
-                    bodyStmts.push(module->addInitial(
-                        ASTKind::VarDecl,
-                        origin(binding.firstToken, binding.lastToken),
-                        Missing,
-                        module->fromOperand(binding.pattern).reconstituteOrigin(binding.patternPos),
-                        module->addInitial(
-                            ASTKind::CallMethod,
-                            origin(binding.firstToken, binding.lastToken),
-                            Identifier(MethodPeek),
-                            module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos)
-                        )
-                    ));
-                    break;
-                case BindingKind::RangeDecreasing:
-                    bodyStmts.push(module->addInitial(
-                        ASTKind::VarDecl,
-                        origin(binding.firstToken, binding.lastToken),
-                        Missing,
-                        module->fromOperand(binding.var).reconstituteOrigin(binding.varPos),
-                        module->fromOperand(binding.high).reconstituteOrigin(binding.highPos)
-                    ));
-                    break;
-                case BindingKind::RangeIncreasing:
-                    bodyStmts.push(module->addInitial(
-                        ASTKind::VarDecl,
-                        origin(binding.firstToken, binding.lastToken),
-                        Missing,
-                        module->fromOperand(binding.var).reconstituteOrigin(binding.varPos),
-                        module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos)
-                    ));
-                    break;
-            }
-            if (binding.hasBreakIf)
-                bodyStmts.push(module->addInitial(ASTKind::If, origin(binding.firstToken, binding.lastToken), module->fromOperand(binding.breakIf).reconstituteOrigin(binding.breakIfPos), module->addInitial(ASTKind::Break, origin(binding.firstToken, binding.lastToken))));
-        }
-
-        // Now we construct the body. This will be the original lexical body of
-        // the loop, plus if statements wrapping it for each if or unless
-        // clause in the binding groups, in reverse order.
-
-        for (const auto& binding : reversed(bindings)) if (binding.hasContinueUnless)
-            body = module->addInitial(ASTKind::If, origin(binding.firstToken, binding.lastToken), module->fromOperand(binding.continueUnless).reconstituteOrigin(binding.continueUnlessPos), body);
-
-        bodyStmts.push(body);
-
-        // Finally, we add the update step, bumping each binding group's
-        // iterator for the next iteration.
-
-        for (const auto& binding : bindings) switch (binding.kind) {
-            case BindingKind::Error:
-                break;
-            case BindingKind::In:
-                bodyStmts.push(module->addInitial(
-                    ASTKind::Assign,
-                    origin(binding.firstToken, binding.lastToken),
-                    module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos),
-                    module->addInitial(
-                        ASTKind::CallMethod,
-                        origin(binding.firstToken, binding.lastToken),
-                        Identifier(MethodNext),
-                        module->fromOperand(binding.items).reconstituteOrigin(binding.itemsPos)
-                    )
-                ));
-                break;
-            case BindingKind::RangeDecreasing:
-                bodyStmts.push(module->addInitial(
-                    ASTKind::SubEq,
-                    origin(binding.firstToken, binding.lastToken),
-                    module->fromOperand(binding.high).reconstituteOrigin(binding.highPos),
-                    module->add(ASTKind::Unsigned, Constant::UnsignedConst(1))
-                ));
-                break;
-            case BindingKind::RangeIncreasing:
-                bodyStmts.push(module->addInitial(
-                    ASTKind::AddEq,
-                    origin(binding.firstToken, binding.lastToken),
-                    module->fromOperand(binding.low).reconstituteOrigin(binding.lowPos),
-                    module->add(ASTKind::Unsigned, Constant::UnsignedConst(1))
-                ));
-                break;
-        }
-
-        // We construct the loop from the condition and body statements.
-
-        IndexedAST bodyBlock;
-        if (bodyStmts.size() > 0)
-            bodyBlock = module->addInitial(ASTKind::Do, origin(token, bodyStmts.back()), bodyStmts);
-        else
-            bodyBlock = module->addInitial(ASTKind::Do, origin(token), bodyStmts);
-        IndexedAST loop = module->addInitial(ASTKind::While, origin(token, bodyBlock), condition, bodyBlock);
-
-        // Then combine the loop with the initialization statements in a Do.
-
-        return module->addInitial(ASTKind::DoScoped, origin(token, loop), seq, loop);
-    }
+    //     return module->addInitial(ASTKind::DoScoped, origin(token, loop), seq, loop);
+    // }
 
     IndexedAST parseCase(Module* module, TokenVisitor& visitor) {
         if (visitor.peek().token != KeywordCase && visitor.peek().token != KeywordElse) {
@@ -2374,7 +2373,7 @@ namespace clover {
 
         bool isElse = visitor.peek().token == KeywordElse;
         auto token = visitor.read();
-        IndexedAST pattern = isElse ? module->add(ASTKind::Missing).positionless() : parsePattern(module, visitor);
+        IndexedAST pattern = isElse ? module->add(ASTKind::Missing).positionless() : parsePattern(module, visitor, false);
 
         if (visitor.peek().token != PunctuatorColon) {
             error(module, visitor.peek(), "Expected colon ':' in match case, found '", TokenFormat(module, visitor.peek()), "'.");
@@ -2403,28 +2402,36 @@ namespace clover {
             switch (token.token.symbol) {
                 case KeywordIf:
                     visitor.read();
-                    cond = parseExpression(module, visitor);
+                    cond = parseExpression(module, visitor, 0, true);
                     ast = module->addInitial(ASTKind::If, origin(ast, cond), cond, ast);
                     continue;
                 case KeywordUnless:
                     visitor.read();
-                    cond = parseExpression(module, visitor);
+                    cond = parseExpression(module, visitor, 0, true);
                     ast = module->addInitial(ASTKind::If, origin(ast, cond), module->addInitial(ASTKind::Not, origin(cond), cond), ast);
                     continue;
                 case KeywordWhile:
                     visitor.read();
-                    cond = parseExpression(module, visitor);
+                    cond = parseExpression(module, visitor, 0, true);
                     ast = module->addInitial(ASTKind::While, origin(ast, cond), cond, ast);
                     continue;
                 case KeywordUntil:
                     visitor.read();
-                    cond = parseExpression(module, visitor);
+                    cond = parseExpression(module, visitor, 0, true);
                     ast = module->addInitial(ASTKind::While, origin(ast, cond), module->addInitial(ASTKind::Not, origin(cond), cond), ast);
                     continue;
-                case KeywordFor:
+                case KeywordFor: {
                     // Postfix for-loop must be the last in the chain (other
                     // than a Then) to avoid a parsing ambiguity.
-                    return parseForLoop(module, visitor, visitor.read(), ast, true);
+                    visitor.read();
+                    vec<IndexedAST> bindings;
+                    bindings.push(parseBindingGroup(module, visitor));
+                    while (visitor.peek().token == PunctuatorComma) {
+                        visitor.read();
+                        bindings.push(parseBindingGroup(module, visitor));
+                    }
+                    return module->addInitial(ASTKind::For, origin(ast, bindings.back()), bindings, ast);
+                }
                 default:
                     return ast;
             }
@@ -2462,39 +2469,53 @@ namespace clover {
         auto token = visitor.peek();
         switch (token.token.symbol) {
             case KeywordIf: {
-                Pos pos = visitor.read().pos;
+                visitor.read();
                 IndexedAST cond = parseExpression(module, visitor);
                 IndexedAST body = parseBlockOrChain(module, visitor, "if statement", false);
                 consumeNewlines(visitor);
                 if (visitor.peek().token == KeywordElse) {
                     visitor.read();
-                    IndexedAST elseBody = parseBlockOrChain(module, visitor, "if-else statement", false);
+                    IndexedAST elseBody = parseBlockOrChain(module, visitor, "if-else statement", false, false);
                     return module->addInitial(ASTKind::IfElse, origin(token, elseBody), cond, body, elseBody);
                 } else
                     return module->addInitial(ASTKind::If, origin(token, body), cond, body);
             }
             case KeywordUnless: {
-                Pos pos = visitor.read().pos;
+                visitor.read();
                 IndexedAST cond = parseExpression(module, visitor);
                 IndexedAST body = parseBlockOrChain(module, visitor, "unless statement", false);
                 return module->addInitial(ASTKind::If, origin(token, body), module->addInitial(ASTKind::Not, origin(cond), cond), body);
             }
             case KeywordWhile: {
-                Pos pos = visitor.read().pos;
+                visitor.read();
                 IndexedAST cond = parseExpression(module, visitor);
                 IndexedAST body = parseBlockOrChain(module, visitor, "while statement", false);
                 return module->addInitial(ASTKind::While, origin(token, body), cond, body);
             }
             case KeywordUntil: {
-                Pos pos = visitor.read().pos;
+                visitor.read();
                 IndexedAST cond = parseExpression(module, visitor);
                 IndexedAST body = parseBlockOrChain(module, visitor, "until statement", false);
                 return module->addInitial(ASTKind::While, origin(token, body), module->addInitial(ASTKind::Not, origin(cond), cond), body);
             }
-            case KeywordFor:
-                return parseForLoop(module, visitor, visitor.read(), {}, false);
+            case KeywordFor: {
+                visitor.read();
+                vec<IndexedAST> bindings;
+                bindings.push(parseBindingGroup(module, visitor));
+                while (visitor.peek().token == PunctuatorComma) {
+                    auto token = visitor.peek2();
+                    if (token.token.symbol >= FirstKeyword
+                        && token.token.symbol <= LastKeyword
+                        && (FollowSetForChain & (1ull << (token.token.symbol - FirstKeyword))))
+                        break;
+                    visitor.read();
+                    bindings.push(parseBindingGroup(module, visitor));
+                }
+                IndexedAST body = parseBlockOrChain(module, visitor, "for loop statement", false);
+                return module->addInitial(ASTKind::For, origin(token, body), bindings, body);
+            }
             case KeywordMatch: {
-                Pos pos = visitor.read().pos;
+                visitor.read();
                 IndexedAST cond = parseExpression(module, visitor);
                 if (visitor.peek().token != PunctuatorColon) {
                     error(module, visitor.peek(), "Expected colon ':' in match statement, found '", TokenFormat(module, visitor.peek()), "'.");
@@ -2519,7 +2540,7 @@ namespace clover {
                     return module->addInitial(ASTKind::Match, origin(token, cond), cond, cases);
                 }
                 if (visitor.isIgnoringWhitespace()) {
-                    error(module, pos, "Indented block not permitted within enclosed expression.")
+                    error(module, token, "Indented block not permitted within enclosed expression.")
                         .note(module, visitor.whitespaceStack.back(), "Enclosed expression started here.");
                 }
                 visitor.read();
@@ -2608,6 +2629,7 @@ namespace clover {
             precedences[OperatorLeftRotateAssign - FirstOperator] = 10;
             precedences[OperatorRightRotateAssign - FirstOperator] = 10;
             precedences[OperatorExpAssign - FirstOperator] = 10;
+            precedences[KeywordFor - FirstOperator] = 15;
             precedences[KeywordIf - FirstOperator] = 20;
             precedences[KeywordOr - FirstOperator] = 30;
             precedences[KeywordAnd - FirstOperator] = 40;

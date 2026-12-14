@@ -1127,6 +1127,23 @@ namespace clover {
         return ast.type();
     }
 
+    void inferLoopBinding(InferenceContext& ctx, Function* function, AST ast, u32 i) {
+        auto binding = ast.child(i);
+        auto var = ast.type();
+        switch (binding.kind()) {
+            case ASTKind::RangeIncrBinding:
+            case ASTKind::RangeDecrBinding:
+                ctx.constraints->constrainOrder(inferChild(ctx, function, binding, 0).type(ast.module), var);
+                ctx.constraints->constrainOrder(inferChild(ctx, function, binding, 2).type(ast.module), var);
+                break;
+            case ASTKind::IteratorBinding:
+                ctx.constraints->constrainOrder(inferChild(ctx, function, binding, 1).type(ast.module), var);
+                break;
+            default:
+                unreachable("Binding node ", binding, " in for loop is not a valid binding.");
+        }
+    }
+
     Type inferPattern(InferenceContext& ctx, Function* function, Type parentType, AST pattern) {
         // At the inference stage, all we really want to do for cases is
         // propagate the type info we know from the pattern (since this should
@@ -2066,6 +2083,15 @@ namespace clover {
                 return fromNodeType(ast);
             }
 
+            case ASTKind::For:
+            case ASTKind::ForExpr:
+            case ASTKind::SplatForExpr: {
+                ast.setType(module->varType(ast));
+                for (u32 i = 0; i < ast.arity() - 1; i ++)
+                    inferLoopBinding(ctx, function, ast, i);
+                return fromNodeType(ast);
+            }
+
             case ASTKind::If: {
                 lhs = inferChild(ctx, function, ast, 0);
                 unify(lhs, module->boolType(), ast, ctx);
@@ -2908,11 +2934,111 @@ namespace clover {
         return CallResolution((TypeIndex)funcType.index);
     }
 
+    struct LoopBindingRefinementResult {
+        RefinementResult canRefine;
+        maybe<u64> expandCount;
+        bool mustExpand;
+    };
+
+    bool isConst(ASTKind kind) {
+        switch (kind) {
+            case ASTKind::Int:
+            case ASTKind::Unsigned:
+            case ASTKind::Float:
+            case ASTKind::Char:
+            case ASTKind::Bool:
+            case ASTKind::String:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    bool isConst(AST ast) {
+        return isConst(ast.kind());
+    }
+
+    Value evaluateConst(AST ast) {
+        switch (ast.kind()) {
+            case ASTKind::Int:
+                return boxInt(ast.intConst());
+            case ASTKind::Unsigned:
+                return boxUnsigned(ast.uintConst());
+            case ASTKind::Float:
+                return boxFloat(ast.floatConst());
+            case ASTKind::Char:
+                return boxChar(ast.charConst());
+            case ASTKind::Bool:
+                return boxBool(ast.boolConst());
+            case ASTKind::String:
+                return makeString(ast.module->str(ast.stringConst()));
+            default:
+                unreachable("Tried to evaluate non-constant node ", ast);
+        }
+    }
+
+    LoopBindingRefinementResult refineLoopBinding(InferenceContext& ctx, Function* function, AST ast, u32 child) {
+        Module* module = ast.module;
+        AST binding = ast.child(child);
+        switch (binding.kind()) {
+            case ASTKind::IteratorBinding: {
+                Type baseType = expand(inferredType(ctx, function, binding.child(1)));
+
+                if (baseType.isVar()) {
+                    Type assignment = canonicalTypeInBounds(module->types, baseType.asVar().lowerBound(), baseType.asVar().upperBound());
+                    if (assignment == Bottom)
+                        return { NotEnoughInformation, none<u64>(), false };
+                    baseType.asVar().makeEqual(assignment);
+                }
+                binding.setType(baseType);
+                if (baseType.isTuple())
+                    return { RefineSuccess, some<u64>(baseType.asTuple().count()), true };
+                if (baseType.isArray() && !baseType.asArray().isTop() && !baseType.asArray().isBottom())
+                    return { RefineSuccess, some<u64>(baseType.asArray().length()), false };
+                return { RefineSuccess, none<u64>(), false };
+            }
+
+            case ASTKind::RangeIncrBinding:
+            case ASTKind::RangeDecrBinding:
+                if (isConst(binding.child(0)) && isConst(binding.child(2))) {
+                    auto lhs = evaluateConst(binding.child(0)), rhs = evaluateConst(binding.child(2));
+                    bool incr = binding.kind() == ASTKind::RangeIncrBinding;
+                    if (lhs.kind() == Value::Float || rhs.kind() == Value::Float) {
+                        auto lf = toFloat(lhs), rf = toFloat(rhs);
+                        lf += binding.child(3).boolConst() ? 0 : (incr ? 1 : -1);
+                        rf += binding.child(4).boolConst() ? (incr ? 1 : -1) : 0;
+                        if (incr != (lf < rf) || is_nan(lf) || is_nan(rf))
+                            return { RefineSuccess, some<u64>(0), false };
+                        return { RefineSuccess, some<u64>(u64(floor(incr ? rf - lf : lf - rf))) };
+                    } else if (lhs.kind() == Value::Unsigned && rhs.kind() == Value::Unsigned) {
+                        lhs.u += binding.child(3).boolConst() ? 0 : (incr ? 1 : -1);
+                        rhs.u += binding.child(4).boolConst() ? (incr ? 1 : -1) : 0;
+                        if (incr != (lhs.u < rhs.u))
+                            return { RefineSuccess, some<u64>(0), false };
+                        return { RefineSuccess, some<u64>(incr ? rhs.u - lhs.u : lhs.u - rhs.u), false };
+                    } else if (lhs.isAnyInt() && rhs.isAnyInt()) {
+                        if ((rhs.i < 0 && rhs.kind() == Value::Unsigned)
+                            || (lhs.i < 0 && lhs.kind() == Value::Unsigned))
+                            type_error("Bounds of ranged loop binding group overflow.");
+                        lhs.i += binding.child(3).boolConst() ? 0 : (incr ? 1 : -1);
+                        rhs.i += binding.child(4).boolConst() ? (incr ? 1 : -1) : 0;
+                        if (incr != (lhs.i < rhs.i))
+                            return { RefineSuccess, some<u64>(0), false };
+                        return { RefineSuccess, some<u64>(incr ? rhs.u - lhs.u : lhs.u - rhs.u), false };
+                    } else
+                        type_error("Invalid bounds of ranged for loop binding ", ASTWithParent(binding, binding.child(0)), " and ", ASTWithParent(binding, binding.child(1)));
+                }
+                return { RefineSuccess, none<u64>(), false };
+            default:
+                unreachable("Invalid binding in loop: ", ASTWithParent { ast, ast.child(child) });
+        }
+    }
+
     RefinementResult refine(InferenceContext& ctx, Function* function, AST ast, Type refinedType) {
         Module* module = ast.module;
 
         if UNLIKELY(config::verboseUnify >= 3)
-            println("[TYPE]\tRefining node ", ast, " for refined type ", refinedType);
+            println("[TYPE]\tRefining node ", ast, " (", ast.node, ") for refined type ", refinedType);
 
         switch (ast.kind()) {
             case ASTKind::GetField:
@@ -3039,7 +3165,40 @@ namespace clover {
 
                     type_error("Undefined field name '", module->str(field), "'");
                 } else if (baseType.isTuple()) {
-                    unreachable("TODO: Implement tuple access.");
+                    assert(ast.child(1).kind() == ASTKind::Unsigned);
+                    auto id = ast.child(1).uintConst();
+                    auto tupleType = baseType.asTuple();
+                    if (id >= tupleType.count())
+                        type_error("Tried to access field ", id, " of tuple with only ", tupleType.count(), " members.");
+                    ast.setChild(1, module->add(ASTKind::Field, FieldId(id)));
+
+                    switch (ast.kind()) {
+                        case ASTKind::GetField:
+                            unify(tupleType.fieldType(id), refinedType, ast, ctx);
+                            break;
+                        case ASTKind::AddrField:
+                            unifySubstituting(tupleType.fieldType(id), refinedType, ast, ctx);
+                            break;
+                        case ASTKind::SetField:
+                            unify(inferredType(ctx, function, ast.child(2)), tupleType.fieldType(id), ast, ctx);
+                            refinedType.asVar().makeEqual(module->voidType());
+                            break;
+                        case ASTKind::EnsureAddrField: {
+                            refinedType = ast.type();
+                            auto fieldType = expand(tupleType.fieldType(id));
+                            if (fieldType.isPtr()) {
+                                unifySubstituting(fieldType, refinedType, ast, ctx);
+                                ast.setKind(ASTKind::GetField);
+                            } else {
+                                assert(refinedType.isPtr());
+                                unifySubstituting(fieldType, refinedType.asPtr().elementType(), ast, ctx);
+                                ast.setKind(ASTKind::AddrField);
+                            }
+                            break;
+                        }
+                        default:
+                            unreachable("Expected a field access.");
+                    }
                 } else
                     type_error("Couldn't access field from base of type ", baseType);
 
@@ -3093,6 +3252,246 @@ namespace clover {
                     unreachable("TODO: Tuple accesses");
                 } else
                     unreachable("Unexpected base type '", baseType, "' in multi-field access.");
+            }
+
+            case ASTKind::ForExpr:
+            case ASTKind::SplatForExpr:
+                unreachable("TODO: For expressions.");
+
+            case ASTKind::For: {
+                bool mustExpand = false;
+                maybe<u64> expandCount = none<u64>();
+                for (u32 i = 0; i < ast.arity() - 1; i ++) {
+                    auto result = refineLoopBinding(ctx, function, ast, i);
+                    if (result.canRefine == NotEnoughInformation)
+                        return NotEnoughInformation;
+                    if (i == 0 || !result.expandCount)
+                        expandCount = result.expandCount;
+                    else if (!expandCount)
+                        continue;
+                    else if (*expandCount != *result.expandCount)
+                        *expandCount = min(*expandCount, *result.expandCount);
+                    if (result.mustExpand)
+                        mustExpand = true;
+                }
+
+                if (mustExpand && !expandCount)
+                    type_error("Binding group requires expansion at compile time, but the number of loop iterations is not known at compile time.");
+
+                if (mustExpand) {
+                    vec<IndexedAST> expansion, setups, vars;
+                    for (u32 i = 0; i < ast.arity() - 1; i ++) switch (ast.child(i).kind()) {
+                        case ASTKind::IteratorBinding:
+                            vars.push(module->addTempNode(function, ast.child(i).typeIndex()).withOrigin(ast.child(0).childOrigin(1)));
+                            setups.push(module->add(ASTKind::VarDecl, ast.child(i).childOrigin(1), ast.scope(), vars.back().typeIndex(function), module->add(ASTKind::Missing).positionless(), vars.back(), ast.child(i).child(1)).reconstituteOrigin());
+                            break;
+                        default:
+                            vars.push(module->add(ASTKind::Missing).positionless());
+                            break;
+                    }
+                    for (u64 i = 0; i < *expandCount; i ++) {
+                        vec<IndexedAST> checks;
+                        for (u32 j = 0; j < ast.arity() - 1; j ++) switch (ast.child(j).kind()) {
+                            case ASTKind::IteratorBinding: {
+                                IndexedAST value;
+                                if (ast.child(j).type().isTuple())
+                                    value = module->add(ASTKind::GetField, ast.childOrigin(j), InvalidScope, InvalidType, vars[j], module->add(ASTKind::Unsigned, Constant::UnsignedConst(i)).positionless()).reconstituteOrigin();
+                                else if (ast.child(j).type().isArray())
+                                    value = module->add(ASTKind::GetIndex, ast.childOrigin(j), InvalidScope, InvalidType, vars[j], module->add(ASTKind::Unsigned, Constant::UnsignedConst(i)).positionless()).reconstituteOrigin();
+                                checks.push(module->add(ASTKind::Is, ast.childOrigin(j), InvalidScope, InvalidType, value, module->clone(ast.child(j).indexedChild(0))).reconstituteOrigin());
+                                break;
+                            }
+                            case ASTKind::RangeIncrBinding:
+                            case ASTKind::RangeDecrBinding: {
+                                Value first = evaluateConst(ast.child(j).child(0));
+                                bool incr = ast.child(j).kind() == ASTKind::RangeIncrBinding;
+                                bool inclusive = ast.child(j).child(3).boolConst();
+                                IndexedAST value;
+                                if (first.kind() == Value::Float)
+                                    value = module->add(ASTKind::Float, Constant::FloatConst(first.f + (incr ? i : -i) + (inclusive ? 0 : (incr ? 1 : -1)))).positionless();
+                                else if (first.kind() == Value::Unsigned)
+                                    value = module->add(ASTKind::Unsigned, Constant::UnsignedConst(first.u + (incr ? i : -i) + (inclusive ? 0 : (incr ? 1 : -1)))).positionless();
+                                else if (first.kind() == Value::Int)
+                                    value = module->add(ASTKind::Int, Constant::IntConst(first.i + (incr ? i : -i) + (inclusive ? 0 : (incr ? 1 : -1)))).positionless();
+                                checks.push(module->add(ASTKind::Is, ast.childOrigin(j), InvalidScope, InvalidType, value, module->clone(ast.child(j).indexedChild(1))).reconstituteOrigin());
+                                break;
+                            }
+
+                            default:
+                                unreachable("Not a valid binding: ", ast.child(j));
+                        }
+
+                        IndexedAST term = module->clone(ast.child(ast.arity() - 1)).reconstituteOrigin(ast.childOrigin(ast.arity() - 1)); // Clone the body.
+                        for (i64 j = i64(ast.arity()) - 2; j >= 0; j --) {
+                            u32 breakIf = ast.child(j).kind() == ASTKind::IteratorBinding ? 2 : 5;
+                            u32 continueUnless = ast.child(j).kind() == ASTKind::IteratorBinding ? 3 : 6;
+                            if (!ast.child(j).child(continueUnless).missing()) // continue unless
+                                term = module->add(ASTKind::If, ast.child(j).childOrigin(continueUnless), InvalidScope, InvalidType, module->clone(ast.child(j).indexedChild(continueUnless)), term).reconstituteOrigin();
+                            if (!ast.child(j).child(breakIf).missing()) // break if
+                                term = module->add(ASTKind::Do, ast.child(j).childOrigin(breakIf), InvalidScope, InvalidType,
+                                    module->add(ASTKind::If, ast.child(j).childOrigin(breakIf), InvalidScope, InvalidType,
+                                        module->clone(ast.child(j).indexedChild(breakIf)),
+                                        module->add(ASTKind::Break, ast.child(j).childOrigin(breakIf), InvalidScope, InvalidType).reconstituteOrigin()).reconstituteOrigin(),
+                                    term).reconstituteOrigin();
+                            term = module->add(ASTKind::If, checks[j].origin(), InvalidScope, InvalidType, checks[j], term).reconstituteOrigin();
+                        }
+                        expansion.push(term);
+                    }
+                    expansion.push(module->add(ASTKind::Break, ast.origin(), InvalidScope, InvalidType).reconstituteOrigin());
+                    IndexedAST loop = module->add(ASTKind::While, ast.origin(), InvalidScope, InvalidType, module->add(ASTKind::Bool, Constant::BoolConst(true)).positionless(),
+                        module->add(ASTKind::Do, ast.origin(), InvalidScope, InvalidType, expansion).reconstituteOrigin()).reconstituteOrigin();
+                    computeScopes(module, ast.scope(), loop);
+                    resolveNode(ast.scope(), ast, loop);
+
+                    IndexedAST newNode = module->replace(ast, module->add(ASTKind::Do, ast.origin(), ast.scope(), module->voidType(), setups, loop)).reconstituteOrigin();
+                    inferChild(ctx, function, newNode, newNode.arity() - 1);
+                } else {
+                    vec<IndexedAST> iterables, setups;
+                    for (u32 i = 0; i < ast.arity() - 1; i ++) switch (ast.child(i).kind()) {
+                        case ASTKind::IteratorBinding:
+                            iterables.push(function ? module->add(ASTKind::Local, function->addTemp(ast.child(i).typeIndex())).withOrigin(ast.child(0).childOrigin(1)) : module->add(ASTKind::Global, module->addTemp(ast.child(i).typeIndex())).withOrigin(ast.child(0).childOrigin(1)));
+                            setups.push(module->add(ASTKind::VarDecl, ast.child(i).childOrigin(1), ast.scope(), iterables.back().typeIndex(function), Missing, iterables.back(), ast.child(i).indexedChild(1)).reconstituteOrigin());
+                            break;
+                        case ASTKind::RangeIncrBinding:
+                        case ASTKind::RangeDecrBinding: {
+                            auto lt = inferredType(ctx, function, ast.child(i).child(0)), rt = inferredType(ctx, function, ast.child(i).child(2));
+                            iterables.push(module->addTempNode(function).withOrigin(ast.child(i).childOrigin(0)));
+                            iterables.push(module->addTempNode(function).withOrigin(ast.child(i).childOrigin(2)));
+                            auto lv = module->add(ASTKind::VarDecl, ast.child(i).childOrigin(0), ast.scope(), InvalidType, Missing, iterables[iterables.size() - 2], ast.child(i).indexedChild(0)).reconstituteOrigin();
+                            auto rv = module->add(ASTKind::VarDecl, ast.child(i).childOrigin(2), ast.scope(), InvalidType, Missing, iterables[iterables.size() - 1], ast.child(i).indexedChild(2)).reconstituteOrigin();
+                            lv.setType(module->varType((AST)lv));
+                            ctx.ensureResolved(lv.type());
+                            (function ? function->locals[lv.child(1).variable()] : module->globals[lv.child(1).variable()]).type = lv.type().index;
+                            unify(lt, lv, ctx);
+                            rv.setType(module->varType((AST)rv));
+                            ctx.ensureResolved(rv.type());
+                            (function ? function->locals[rv.child(1).variable()] : module->globals[rv.child(1).variable()]).type = rv.type().index;
+                            unify(rt, rv, ctx);
+                            setups.push(lv, rv);
+                            break;
+                        }
+                        default:
+                            unreachable("Not a valid binding: ", ast.child(i));
+                    }
+                    vec<IndexedAST> vars, inits;
+                    u32 iterableCount = 0;
+                    for (u32 i = 0; i < ast.arity() - 1; i ++) switch (ast.child(i).kind()) {
+                        case ASTKind::IteratorBinding:
+                            vars.push(module->addTempNode(function));
+                            inits.push(module->add(ASTKind::VarDecl, ast.child(i).childOrigin(0), InvalidScope, InvalidType,
+                                Missing, vars.back(),
+                                module->add(ASTKind::CallMethod, ast.child(i).childOrigin(1), InvalidScope, InvalidType, Identifier(MethodIter), iterables[iterableCount ++])).reconstituteOrigin());
+                            break;
+                        case ASTKind::RangeIncrBinding:
+                        case ASTKind::RangeDecrBinding: {
+                            vars.push(module->addTempNode(function));
+                            IndexedAST start = iterables[iterableCount ++];
+                            iterableCount ++; // Skip end for now.
+                            if (!ast.child(i).child(3).boolConst()) // Not inclusive
+                                start = module->add(
+                                    ast.kind() == ASTKind::RangeIncrBinding ? ASTKind::Add : ASTKind::Sub,
+                                    ast.child(i).childOrigin(0), InvalidScope, InvalidType,
+                                    start,
+                                    module->add(ASTKind::Unsigned, Constant::UnsignedConst(1)).positionless()
+                                ).reconstituteOrigin();
+                            inits.push(module->add(ASTKind::VarDecl, ast.child(i).childOrigin(0), InvalidScope, InvalidType, Missing, vars.back(), start).reconstituteOrigin());
+                            break;
+                        }
+                        default:
+                            unreachable("Not a valid binding: ", ast.child(i));
+                    }
+                    IndexedAST init = inits.size() != 1 ? module->add(ASTKind::Do, ast.origin(), InvalidScope, InvalidType, inits).reconstituteOrigin() : inits[0];
+
+                    IndexedAST condition;
+                    iterableCount = 0;
+                    for (u32 i = 0; i < ast.arity() - 1; i ++) {
+                        IndexedAST cond;
+                        switch (ast.child(i).kind()) {
+                            case ASTKind::IteratorBinding: {
+                                cond = module->add(ASTKind::Not, ast.childOrigin(i), InvalidScope, InvalidType,
+                                    module->add(ASTKind::CallMethod, ast.childOrigin(i), InvalidScope, InvalidType, Identifier(MethodDone), vars[i]).reconstituteOrigin()).reconstituteOrigin();
+                                iterableCount ++;
+                                break;
+                            }
+                            case ASTKind::RangeIncrBinding: {
+                                iterableCount ++;
+                                cond = module->add(ast.child(i).child(4).boolConst() ? ASTKind::LessEq : ASTKind::Less, ast.childOrigin(i), InvalidScope, InvalidType,
+                                    vars[i], iterables[iterableCount ++]).reconstituteOrigin();
+                                break;
+                            }
+                            case ASTKind::RangeDecrBinding: {
+                                iterableCount ++;
+                                cond = module->add(ast.child(i).child(4).boolConst() ? ASTKind::GreaterEq : ASTKind::Greater, ast.childOrigin(i), InvalidScope, InvalidType,
+                                    vars[i], iterables[iterableCount ++]).reconstituteOrigin();
+                                break;
+                            }
+                            default:
+                                unreachable("Not a valid binding: ", ast.child(i));
+                        }
+                        condition = condition ? module->add(ASTKind::And, ast.childOrigin(i), InvalidType, InvalidScope, condition, cond).reconstituteOrigin() : cond;
+                    }
+
+                    IndexedAST body = ast.indexedChild(ast.arity() - 1);
+                    for (i64 i = i64(ast.arity()) - 2; i >= 0; i --) {
+                        u32 breakIf = ast.child(i).kind() == ASTKind::IteratorBinding ? 2 : 5;
+                        u32 continueUnless = ast.child(i).kind() == ASTKind::IteratorBinding ? 3 : 6;
+                        if (!ast.child(i).child(continueUnless).missing()) // continue unless
+                            body = module->add(ASTKind::If, ast.child(i).childOrigin(continueUnless), InvalidScope, InvalidType,
+                                ast.child(i).indexedChild(continueUnless), body).reconstituteOrigin();
+                        if (!ast.child(i).child(breakIf).missing()) // break if
+                            body = module->add(ASTKind::Do, ast.childOrigin(i), InvalidScope, InvalidType,
+                                    module->add(ASTKind::If, ast.child(i).childOrigin(breakIf), InvalidScope, InvalidType,
+                                        ast.child(i).indexedChild(breakIf), module->add(ASTKind::Break, ast.child(i).childOrigin(breakIf), InvalidScope, InvalidType).reconstituteOrigin()).reconstituteOrigin(),
+                                    body).reconstituteOrigin();
+                        switch (ast.child(i).kind()) {
+                            case ASTKind::IteratorBinding:
+                                body = module->add(ASTKind::If, ast.childOrigin(i), InvalidScope, InvalidType,
+                                    module->add(ASTKind::Is, ast.childOrigin(i), InvalidScope, InvalidType,
+                                        module->add(ASTKind::CallMethod, ast.childOrigin(i), InvalidScope, InvalidType, Identifier(MethodPeek), vars[i]).reconstituteOrigin(),
+                                        ast.child(i).indexedChild(0)).reconstituteOrigin(),
+                                        body).reconstituteOrigin();
+                                break;
+                            case ASTKind::RangeIncrBinding:
+                            case ASTKind::RangeDecrBinding:
+                                body = module->add(ASTKind::If, ast.childOrigin(i), InvalidScope, InvalidType,
+                                    module->add(ASTKind::Is, ast.childOrigin(i), InvalidScope, InvalidType, vars[i], ast.child(i).indexedChild(1)).reconstituteOrigin(), body).reconstituteOrigin();
+                                break;
+                            default:
+                                unreachable("Not a valid binding: ", ast.child(i));
+                        }
+                    }
+
+                    vec<IndexedAST> steps;
+                    for (u32 i = 0; i < ast.arity() - 1; i ++) switch (ast.child(i).kind()) {
+                        case ASTKind::IteratorBinding:
+                            steps.push(module->add(ASTKind::Assign, ast.childOrigin(i), InvalidScope, InvalidType, vars[i],
+                                module->add(ASTKind::CallMethod, ast.childOrigin(i), InvalidScope, InvalidType, Identifier(MethodNext), vars[i]).reconstituteOrigin()).reconstituteOrigin());
+                            break;
+                        case ASTKind::RangeIncrBinding:
+                            steps.push(module->add(ASTKind::AddEq, ast.childOrigin(i), InvalidScope, InvalidType, vars[i], module->add(ASTKind::Unsigned, Constant::UnsignedConst(1)).positionless()).reconstituteOrigin());
+                            break;
+                        case ASTKind::RangeDecrBinding:
+                            steps.push(module->add(ASTKind::SubEq, ast.childOrigin(i), InvalidScope, InvalidType, vars[i], module->add(ASTKind::Unsigned, Constant::UnsignedConst(1)).positionless()).reconstituteOrigin());
+                            break;
+                        default:
+                            unreachable("Not a valid binding: ", ast.child(i));
+                    }
+                    IndexedAST step = steps.size() != 1 ? module->add(ASTKind::Do, ast.origin(), InvalidScope, InvalidType, steps).reconstituteOrigin() : steps[0];
+
+                    ast = module->replace(ast, module->add(ASTKind::Do, ast.origin(), ast.scope()->parent, Void, setups,
+                        module->add(ASTKind::For, ast.origin(), ast.scope(), Void, init, condition, body, step)));
+                    auto loop = ast.child(ast.arity() - 1);
+                    ast.scope()->owner = loop.node;
+                    for (u32 i = 0; i < loop.arity(); i ++)
+                        computeScopes(module, loop.scope(), loop.child(i));
+                    for (u32 i = 0; i < loop.arity(); i ++)
+                        loop.setChild(i, resolveNode(loop.scope(), loop, loop.child(i)));
+                    for (u32 i = 0; i < loop.arity(); i ++)
+                        inferChild(ctx, function, loop, i);
+                    // println("Inferred loop is\n", Multiline(loop));
+                }
+                refinedType.asVar().makeEqual(module->voidType());
+                return RefineSuccess;
             }
 
             case ASTKind::Length:
@@ -3477,12 +3876,13 @@ namespace clover {
                 list.push(i);
 
             if UNLIKELY(config::verboseUnify >= 3) {
+                println("[TYPE]\tResult is ", result, " with index ", result.index);
                 print("[TYPE]\tFinal refinement list for result type ", result, " is [");
                 bool first = true;
                 for (ConstraintIndex i : list) {
                     if (!first) print(", ");
                     first = false;
-                    print(types->get(constraints.constrainedTypes[i]));
+                    print(types->get(constraints.constrainedTypes[i]), " (", constraints.constrainedTypes[i], ")");
                 }
                 println("]");
             }
@@ -3872,7 +4272,17 @@ namespace clover {
                 println("[TYPE]\tOrder of types:");
                 for (ConstraintIndex i : order) {
                     Type t = types->get(constraints.constrainedTypes[i]);
-                    println("[TYPE]\t - ", t);
+                    print("[TYPE]\t - ", t);
+                    if (constraints.constraints[i].hasRefinementList) {
+                        print(" with refinement list [");
+                        const auto& list = constraints.constraints[i].refinementList(constraints);
+                        for (u32 i = 0; i < list.size(); i ++) {
+                            if (i > 0) print(", ");
+                            print(types->get(constraints.constrainedTypes[list[i]]));
+                        }
+                        print("]");
+                    }
+                    println();
                 }
             }
 
@@ -3938,8 +4348,18 @@ namespace clover {
                 if UNLIKELY(constraints.constraints[i].hasRefinementList) {
                     auto& list = constraints.constraints[i].refinementList(constraints);
 
-                    for (ConstraintIndex i : list) {
-                        Type origType = constraints.types->get(constraints.constrainedTypes[i]);
+                    if UNLIKELY(config::verboseUnify >= 3) {
+                        print("[TYPE]\tType ", origType, " has refinement list [");
+                        for (u32 i = 0; i < list.size(); i ++) {
+                            if (i > 0) print(", ");
+                            print(types->get(constraints.constrainedTypes[list[i]]));
+                        }
+                        println("]");
+                    }
+
+                    bitset<128> toKeep;
+                    for (const auto& [i, c] : enumerate(list)) {
+                        Type origType = constraints.types->get(constraints.constrainedTypes[c]);
                         assert(origType.isVar());
                         assert(origType.asVar().hasOwner());
                         AST ast = origType.asVar().owner();
@@ -3951,12 +4371,19 @@ namespace clover {
                                 type_error("Couldn't refine node ", ast, " after inferring type ", type);
                             case NotEnoughInformation:
                                 preserveOrderingConstraints = true;
+                                toKeep.on(i);
                                 break;
                         }
                     }
 
-                    if (!preserveOrderingConstraints)
+                    if (!toKeep.count())
                         constraints.constraints[i].dropRefinementList(constraints);
+                    else {
+                        preserveOrderingConstraints = true;
+                        constraints.constraints[i].refinementList(constraints).removeIfIndexed([&](u32 i, ConstraintIndex) -> bool {
+                            return !toKeep[i];
+                        });
+                    }
                 }
 
                 // Trim any unnecessary constraints from our list.
@@ -4000,6 +4427,24 @@ namespace clover {
                     Type type = types->get(constraints.constrainedTypes[i]);
                     if (type.isVar() && type.asVar().isEqual()) {
                         auto other = constraints.index(expand(type));
+                        if (constraints.constraints[i].hasRefinementList) {
+                            const auto& list = constraints.constraints[i].refinementList(constraints);
+                            constraints.constraints[other].ensureRefinementList(constraints).append(list);
+                            if UNLIKELY(config::verboseUnify >= 3) {
+                                print("[TYPE]\tAppended refinement list [");
+                                for (u32 i = 0; i < list.size(); i ++) {
+                                    if (i > 0) print(", ");
+                                    print(types->get(constraints.constrainedTypes[list[i]]));
+                                }
+                                println("] from type ", type, " to constrained type ", expand(type));
+                            }
+                            constraints.constraints[i].dropRefinementList(constraints);
+                        }
+                        if (constraints.constraints[i].doesNeedRefinement()) {
+                            constraints.constraints[other].ensureRefinementList(constraints).push(i);
+                            if UNLIKELY(config::verboseUnify >= 3)
+                                println("[TYPE]\tAppended type ", type, " to refinement list of ", expand(type));
+                        }
                         for (u32 j = 0; j < constraints.constraints[i].size(); j ++)
                             constraints.constraints[other].add(constraints.constraints[i][j]);
                         constraints.constraints[i].forwardTo(other);
@@ -4041,7 +4486,7 @@ namespace clover {
                     outerList = types->constraintNodes[t.index].index();
                 }
                 if (ctx.constraints->constraints[i].hasRefinementList) {
-                    auto refinements = parent->constraints->constraints[outerList].ensureRefinementList(*parent->constraints);
+                    auto& refinements = parent->constraints->constraints[outerList].ensureRefinementList(*parent->constraints);
                     refinements.append(ctx.constraints->constraints[i].refinementList(*ctx.constraints));
                 }
                 for (Constraint constraint : ctx.constraints->constraints[i]) {

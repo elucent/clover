@@ -105,15 +105,9 @@ namespace clover {
             return module->funType(module->boolType(), module->sliceType(NoRefTraits, var), var).index;
         };
         intrinsic.transform = [](Module* module, IndexPair<u32, u32> origin, Scope* scope, const_slice<ASTWord> params, TypeIndex returnType, const_slice<TypeIndex> paramTypes) -> AST {
-            IndexedAST idx = scope->function
-                ? module->add(ASTKind::Local, scope->function->addTemp(U64)).positionless()
-                : module->add(ASTKind::Global, module->addTemp(U64)).positionless();
-            IndexedAST size = scope->function
-                ? module->add(ASTKind::Local, scope->function->addTemp(U64)).positionless()
-                : module->add(ASTKind::Global, module->addTemp(U64)).positionless();
-            IndexedAST result = scope->function
-                ? module->add(ASTKind::Local, scope->function->addTemp(Bool)).positionless()
-                : module->add(ASTKind::Global, module->addTemp(Bool)).positionless();
+            IndexedAST idx = module->addTempNode(scope->function, U64);
+            IndexedAST size = module->addTempNode(scope->function, U64);
+            IndexedAST result = module->addTempNode(scope->function, Bool);
             return module->add(ASTKind::Do, origin, scope, Bool,
                 module->add(ASTKind::VarDecl, origin, scope, U64, module->add(ASTKind::Missing).positionless(), idx, module->add(ASTKind::Unsigned, Constant::UnsignedConst(0)).positionless()),
                 module->add(ASTKind::VarDecl, origin, scope, U64, module->add(ASTKind::Missing).positionless(), size,

@@ -24,7 +24,7 @@ test.log(ints.contains(4)) # false
 var ints: makeset([])
 test.log(ints.size()) # 0
 test.log(ints.contains(42)) # false
-ints.insert(42)
+ints.add(42)
 test.log(ints.size()) # 1
 test.log(ints.contains(42)) # true
 
@@ -36,7 +36,7 @@ var containsAny: false
 containsAny = true if ints.contains(i) for 1 <= i <= 5
 test.log(containsAny) # false
 
-ints.insert(i) for 1 <= i <= 5
+ints.add(i) for 1 <= i <= 5
 
 var containsAll: true
 containsAll = false if not ints.contains(i) for 1 <= i <= 5
@@ -49,8 +49,8 @@ test.log(ints.size()) # 0
 test.log(ints.contains(1)) # false
 test.log(ints.contains(2)) # false
 
-ints.insert(1)
-ints.insert(2)
+ints.add(1)
+ints.add(2)
 test.log(|ints|) # 2
 test.log(1 in ints) # true
 test.log(2 in ints) # true
@@ -68,17 +68,23 @@ test.log(2 in ints) # false
 #--- insert_remove_100
 
 var ints: makeset([])
-ints.insert(i) for i < 100
+ints.add(i) for i < 100
 
 var containsAll: true
 containsAll = false if i not in ints for i < 100
 test.log(containsAll) # true
 
-ints.remove(i) for i < 100 if i % 2 == 0
+ints.remove(i) for i < 100 if i % 2 != 0
+
+use std/io
 
 var containsAllEven: true
-containsAllEven = false unless i in ints for i < 100 if i % 2 == 0
-containsAllEven = false if i in ints for i < 100 if i % 2 != 0
+for i < 100:
+    if i in ints:
+        containsAllEven = false if i % 2 != 0
+    else:
+        containsAllEven = false if i % 2 == 0
+
 test.log(containsAllEven) # true
 
 #--- weird_key_type
@@ -94,7 +100,7 @@ bool Key.equals(Key other):
 
 var keys: makeset([Key(1), Key(2), Key(3)])
 test.log(keys.size()) # 3
-keys.insert(Key(4))
+keys.add(Key(4))
 test.log(keys.size()) # 4
 test.log(keys.contains(Key(1))) # true
 test.log(keys.contains(Key(4))) # true
@@ -115,9 +121,9 @@ test.log(strings.contains("abcd")) # false
 test.log(strings.contains("ab")) # false
 test.log(strings.contains("")) # false
 
-strings.insert("abc")
-strings.insert("def")
-strings.insert("ghi")
+strings.add("abc")
+strings.add("def")
+strings.add("ghi")
 test.log(strings.size()) # 3
 test.log(strings.contains("abc")) # true
 test.log(strings.contains("ghi")) # true
@@ -135,9 +141,9 @@ test.log(strings.contains("ghi")) # true
 Set union(Set* a, Set* b):
     Set result: makeset([])
     for item in a:
-        result.insert(item)
+        result.add(item)
     for item in b:
-        result.insert(item)
+        result.add(item)
     return result
 
 var a: makeset([1, 2, 3])
@@ -153,7 +159,7 @@ test.log(containsAll) # true
 Set intersect(Set* a, Set* b):
     Set result: makeset([])
     for item in a if b.contains(item):
-        result.insert(item)
+        result.add(item)
     return result
 
 var a: makeset([1, 2, 3, 4])
@@ -168,7 +174,7 @@ test.log(c.contains(5)) # false
 #--- in
 
 var nums: makeset([])
-nums.insert(i) for i <= 10 until 6 in nums
+nums.add(i) for i <= 10 until 6 in nums
 test.log(nums.size()) # 7
 test.log(6 in nums) # true
 test.log(0 in nums) # true

@@ -3970,6 +3970,7 @@ namespace clover {
 
     inline void ConstraintList::dropRefinementList(Constraints& constraints) {
         auto handle = data()[0];
+        constraints.refinementLists[handle.index].clear();
         constraints.refinementLists.release(handle.index);
         if (sz == 4)
             memory::move(items, data() + 1, (sz - 1) * sizeof(Constraint));
@@ -4720,10 +4721,10 @@ namespace clover {
         if (type.isEqual() && !config::verboseUnify && !config::verboseInstantiation)
             return format(io, type.equalType());
         if UNLIKELY(config::readableTypeVars) {
-            if (type.isEqual() && type.equalType().isVar()
-                && UNLIKELY(config::verboseUnify || config::verboseInstantiation)) {
-                return format(io, type.equalType());
-            }
+            // if (type.isEqual() && type.equalType().isVar()
+            //     && UNLIKELY(config::verboseUnify || config::verboseInstantiation)) {
+            //     return format(io, type.equalType());
+            // }
 
             io = format(io, '\'');
             u32 number = type.varNumber();
