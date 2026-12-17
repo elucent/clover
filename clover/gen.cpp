@@ -246,6 +246,7 @@ namespace clover {
                         if (!isEmptyType(parameter))
                             elements.push(lower(parameter));
                     }
+                    elements.push(JASMINE_TYPE_PTR); // If it's not a known function, assume we need to take a closure too.
                     array<JasmineType, 2> types = {
                         jasmine_make_function_type(output, elements.data(), elements.size(), lower(type.asFunc().returnType())),
                         JASMINE_TYPE_PTR
@@ -427,6 +428,10 @@ namespace clover {
 
         JasmineOperand funcref(const_slice<i8> name) {
             return jasmine_function_ref(jasmine_current_function(builder), name.data(), name.size());
+        }
+
+        JasmineOperand funcref(Symbol name) {
+            return funcref(module->str(name));
         }
 
         JasmineOperand dataref(const_slice<i8> name) {
@@ -790,6 +795,21 @@ namespace clover {
                     auto ptr = genCtx.temp();
                     jasmine_append_addr(builder, loweredUnion, ptr, result);
                     jasmine_append_store(builder, genCtx.lower(srcType), ptr, operand);
+                    break;
+                }
+
+                case TypeKind::Function: {
+                    assert(srcType.isFunc());
+                    assert(srcType.asFunc().isKnownFunction());
+                    result = genCtx.temp();
+                    auto loweredFunc = genCtx.lower(destType);
+                    jasmine_append_var(builder, loweredFunc, result);
+                    jasmine_append_set_field(builder, loweredFunc, result, 0, genCtx.funcref(genCtx.mangledName(genCtx.module, srcType.asFunc().knownFunction())));
+                    if (srcType.asFunc().knownFunction()->captures.size()) {
+                        auto closure = genCtx.temp();
+                        jasmine_append_addr(builder, genCtx.lower(srcType), closure, genCtx.local(srcType.asFunc().knownFunction()->localIndex));
+                        jasmine_append_set_field(builder, loweredFunc, result, 1, closure);
+                    }
                     break;
                 }
 
@@ -2920,10 +2940,7 @@ namespace clover {
             case ASTKind::ResolvedFunction: {
                 Function* function = expand(ast.resolvedFunction());
                 auto name = genCtx.module->str(genCtx.mangledName(module, function));
-                if (function->captures.size()) {
-                    return coerce(genCtx, builder, destType, function->type(), genCtx.local(function->localIndex));
-                } else
-                    return JASMINE_INVALID_OPERAND;
+                return coerce(genCtx, builder, destType, function->type(), genCtx.local(function->localIndex));
             }
 
             case ASTKind::Global: {
@@ -3094,15 +3111,16 @@ namespace clover {
                     Type param = expand(funType.parameterType(i));
                     if (!genCtx.isEmptyType(param)) {
                         args.push(generate(genCtx, builder, arg, param));
-                        argTypes.push(genCtx.lower(typeOf(ast, i + 1)));
+                        argTypes.push(genCtx.lower(funType.parameterType(i)));
                     }
                 }
                 if (!direct) {
-                    auto tmp = genCtx.temp();
-                    jasmine_append_get_field(builder, genCtx.lower(calleeType), tmp, callee, 1);
+                    auto pair = callee, tmp = genCtx.temp();
+                    callee = genCtx.temp();
+                    jasmine_append_get_field(builder, genCtx.lower(calleeType), tmp, pair, 1);
                     args.push(tmp);
                     argTypes.push(JASMINE_TYPE_PTR);
-                    jasmine_append_get_field(builder, genCtx.lower(calleeType), callee, callee, 0);
+                    jasmine_append_get_field(builder, genCtx.lower(calleeType), callee, pair, 0);
                 } else if (funcType.asFunc().knownFunction()->captures.size() > 0) {
                     auto tmp = genCtx.temp();
                     auto closure = generate(genCtx, builder, ast.child(0), calleeType);

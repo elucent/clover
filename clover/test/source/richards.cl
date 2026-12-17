@@ -17,11 +17,11 @@ type PacketList:
         PacketList* link
         i32 id, kind, a1
         i8[4] a2
-    case None
-use PacketList.Packet
+    case NoPacket
+use PacketList.*
 
 PacketList* append(Packet* self, PacketList* list):
-    self.link = PacketList.None
+    self.link = NoPacket
     if list is Packet* packet:
         while packet.link is Packet* next:
             packet = next
@@ -36,6 +36,7 @@ type TaskData:
     case Work: i64 v1, v2
     case Handler: PacketList* v1, v2
     case Device: PacketList* v1
+use TaskData.*
 
 type TaskList:
     case Task:
@@ -45,25 +46,13 @@ type TaskList:
         i32 state
         TaskFn fn
         TaskData data
-    case None
-use TaskList.Task
+    case NoTask
+use TaskList.*
 
-var data: TaskData.Idle(0, 0)
+var data: Idle(0, 0)
 
-TaskList*[11] tasktab: [
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None,
-    TaskList.None
-]
-TaskList* tasklist: TaskList.None, tcb: TaskList.None
+TaskList*[11] tasktab: [NoTask, NoTask, NoTask, NoTask, NoTask, NoTask, NoTask, NoTask, NoTask, NoTask, NoTask]
+TaskList* tasklist: NoTask, tcb: NoTask
 
 i64 taskid: 0
 i32 qpktcount: 0, holdcount: 0, layout: 0
@@ -87,13 +76,13 @@ const tracing: false
 
 void schedule():
     while tcb is Task* task:
-        PacketList* pkt: PacketList.None
+        PacketList* pkt: NoPacket
 
         if task.state == S_WAITPKT:
             var Packet* head: task.wkq
             pkt = head
             task.wkq = head.link
-            task.state = S_RUN if task.wkq is PacketList.None else S_RUNPKT
+            task.state = S_RUN if task.wkq is NoPacket else S_RUNPKT
         if task.state == S_RUN or task.state == S_RUNPKT or task.state == S_WAITPKT:
             taskid = task.id
             trace(i8(taskid + i8('0'))) if tracing
@@ -117,10 +106,10 @@ TaskList* holdself():
     return task.link
 
 TaskList* findtcb(i32 id):
-    var result: TaskList.None
+    var result: NoTask
     if 1 <= id < |tasktab|:
         result = tasktab[id]
-    if result is TaskList.None:
+    if result is NoTask:
         println("Bad task id")
     return result
 
@@ -137,15 +126,15 @@ TaskList* qpkt(PacketList* mpkt):
     var Packet* pkt: mpkt
 
     var t: findtcb(pkt.id)
-    if t is TaskList.None:
+    if t is NoTask:
         return t
 
     qpktcount ++
-    pkt.link = PacketList.None
+    pkt.link = NoPacket
     pkt.id = i32(taskid)
 
     var Task* task: t
-    if task.wkq is PacketList.None:
+    if task.wkq is NoPacket:
         task.wkq = pkt
         task.state |= PKTBIT
         var Task* tcbtask: tcb
@@ -156,7 +145,7 @@ TaskList* qpkt(PacketList* mpkt):
     return tcb
 
 TaskList* idlefn(PacketList* pkt):
-    var TaskData.Idle* idle: &data
+    var Idle* idle: &data
     if -- idle.v2 == 0:
         return holdself()
     if idle.v1 & 1 == 0:
@@ -166,7 +155,7 @@ TaskList* idlefn(PacketList* pkt):
     return release(I_DEVB)
 
 TaskList* workfn(PacketList* mpkt):
-    var TaskData.Work* work: &data
+    var Work* work: &data
     if mpkt is Packet* pkt:
         work.v1 = I_HANDLERA + I_HANDLERB - work.v1
         pkt.id = work.v1 as i32
@@ -180,7 +169,7 @@ TaskList* workfn(PacketList* mpkt):
     return wait()
 
 TaskList* handlerfn(PacketList* mpkt):
-    var TaskData.Handler* handler: &data
+    var Handler* handler: &data
     if mpkt is Packet* pkt:
         var list: &handler.v1 if pkt.kind == K_WORK else &handler.v2
         *list = pkt.append(*list)
@@ -200,10 +189,10 @@ TaskList* handlerfn(PacketList* mpkt):
     return wait()
 
 TaskList* devfn(PacketList* mpkt):
-    var TaskData.Device* device: &data
-    if mpkt is PacketList.None:
+    var Device* device: &data
+    if mpkt is NoPacket:
         if device.v1 is Packet* pkt:
-            device.v1 = PacketList.None
+            device.v1 = NoPacket
             return qpkt(pkt)
         return wait()
     else:
@@ -216,24 +205,24 @@ TaskList* devfn(PacketList* mpkt):
 void bench():
     println("Bench mark starting")  # Bench mark starting
 
-    var idle: createTask(I_IDLE, 0, PacketList.None, S_RUN, idlefn, TaskData.Idle(1, Count))
+    var idle: createTask(I_IDLE, 0, NoPacket, S_RUN, idlefn, Idle(1, Count))
 
-    var work1: createPacket(PacketList.None, 0, K_WORK)
+    var work1: createPacket(NoPacket, 0, K_WORK)
     var work2: createPacket(work1, 0, K_WORK)
-    var work: createTask(I_WORK, 1000, work2, S_WAITPKT, workfn, TaskData.Work(I_HANDLERA, 0))
+    var work: createTask(I_WORK, 1000, work2, S_WAITPKT, workfn, Work(I_HANDLERA, 0))
 
-    var deva1: createPacket(PacketList.None, I_DEVA, K_DEV)
+    var deva1: createPacket(NoPacket, I_DEVA, K_DEV)
     var deva2: createPacket(deva1, I_DEVA, K_DEV)
     var deva3: createPacket(deva2, I_DEVA, K_DEV)
-    var handlera: createTask(I_HANDLERA, 2000, deva3, S_WAITPKT, handlerfn, TaskData.Handler(PacketList.None, PacketList.None))
+    var handlera: createTask(I_HANDLERA, 2000, deva3, S_WAITPKT, handlerfn, Handler(NoPacket, NoPacket))
 
-    var devb1: createPacket(PacketList.None, I_DEVB, K_DEV)
+    var devb1: createPacket(NoPacket, I_DEVB, K_DEV)
     var devb2: createPacket(devb1, I_DEVB, K_DEV)
     var devb3: createPacket(devb2, I_DEVB, K_DEV)
-    var handlerb: createTask(I_HANDLERB, 3000, devb3, S_WAITPKT, handlerfn, TaskData.Handler(PacketList.None, PacketList.None))
+    var handlerb: createTask(I_HANDLERB, 3000, devb3, S_WAITPKT, handlerfn, Handler(NoPacket, NoPacket))
 
-    var deva: createTask(I_DEVA, 4000, PacketList.None, S_WAIT, devfn, TaskData.Device(PacketList.None))
-    var devb: createTask(I_DEVB, 5000, PacketList.None, S_WAIT, devfn, TaskData.Device(PacketList.None))
+    var deva: createTask(I_DEVA, 4000, NoPacket, S_WAIT, devfn, Device(NoPacket))
+    var devb: createTask(I_DEVB, 5000, NoPacket, S_WAIT, devfn, Device(NoPacket))
 
     tcb = tasklist
 
