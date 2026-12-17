@@ -637,9 +637,9 @@ $T sum($T[] input):
 )");
 
     auto exec = load(instance.artifact);
-    auto map = lookup<void(type(type), const_slice<type>, slice<type>)>("map", exec);
-    auto map_in_place = lookup<void(type(type), slice<type>)>("map_in_place", exec);
-    auto fold = lookup<type(type(type, type), const_slice<type>, type)>("fold", exec);
+    auto map = lookup<void(pair<type(*)(type), void*>, const_slice<type>, slice<type>)>("map", exec);
+    auto map_in_place = lookup<void(pair<type(*)(type), void*>, slice<type>)>("map_in_place", exec);
+    auto fold = lookup<type(pair<type(*)(type, type), void*>, const_slice<type>, type)>("fold", exec);
     auto sum = lookup<type(const_slice<type>)>("sum", exec);
 
     auto inc = [](type x) -> type { return x + 1; };
@@ -650,18 +650,18 @@ $T sum($T[] input):
         input[i] = i;
 
     array<type, 8> output;
-    map(inc, input, output);
+    map({ inc, nullptr }, input, output);
     for (u32 i = 0; i < 8; i ++)
         ASSERT_EQUAL(output[i], i + 1);
-    map_in_place(inc, output[{0, 4}]);
+    map_in_place({ inc, nullptr }, output[{0, 4}]);
     for (u32 i = 0; i < 4; i ++)
         ASSERT_EQUAL(output[i], i + 2);
     for (u32 i = 4; i < 8; i ++)
         ASSERT_EQUAL(output[i], i + 1);
 
-    ASSERT_EQUAL(fold(mul, input[{1, 2}], 1), 1);
-    ASSERT_EQUAL(fold(mul, input[{1, 5}], 1), 24);
-    ASSERT_EQUAL(fold(mul, input[{6, 8}], 1), 42);
+    ASSERT_EQUAL(fold({ mul, nullptr }, input[{1, 2}], 1), 1);
+    ASSERT_EQUAL(fold({ mul, nullptr }, input[{1, 5}], 1), 24);
+    ASSERT_EQUAL(fold({ mul, nullptr }, input[{6, 8}], 1), 42);
 
     ASSERT_EQUAL(sum(input[{0, 5}]), 10);
     ASSERT_EQUAL(sum(input[{3, 8}]), 25);

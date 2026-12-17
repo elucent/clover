@@ -1807,12 +1807,12 @@ namespace clover {
             word.bits = 0;
             word.kind = TypeKind::Function;
             word.isConcrete = builder.returnType.isConcrete();
-            word.isOwn = builder.isOwn;
-            word.knownFunction = !!builder.function;
             if (word.isConcrete) for (const Field& f : builder.parameterTypes) if (!sys.get(f.index).isConcrete()) {
                 word.isConcrete = false;
                 break;
             }
+            word.isOwn = builder.isOwn;
+            word.knownFunction = !!builder.function;
             word.fieldCount = builder.parameterTypes.size();
             sys.words.push(word);
 
@@ -4826,7 +4826,7 @@ namespace clover {
 
     template<typename IO, typename Format = Formatter<IO>>
     inline IO format_impl(IO io, const FunctionType& type) {
-        io = format(io, type.returnType(), '(');
+        io = format(io, type.isOwn() ? "own " : "", type.returnType(), '(');
         bool first = true;
         for (u32 i = 0; i < type.parameterCount(); i ++) {
             if (!first)
