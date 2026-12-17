@@ -129,7 +129,7 @@ TEST(typecheck_add_constants) {
 }
 
 TEST(typecheck_string_literal) {
-    ASSERT_HAS_LOWER_BOUND("\"\"", arrayType(I8, 0u));
+    ASSERT_HAS_LOWER_BOUND("\"\"", sliceType(I8));
     ASSERT_HAS_LOWER_BOUND("\"abc\"", arrayType(I8, 3u));
     ASSERT_HAS_LOWER_BOUND("\"abc def\"", arrayType(I8, 7u));
 

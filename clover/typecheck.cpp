@@ -259,8 +259,12 @@ namespace clover {
                 return module->charType();
             case ASTKind::Bool:
                 return module->boolType();
-            case ASTKind::String:
-                return module->arrayType(module->i8Type(), (u32)module->str(ast.stringConst()).size());
+            case ASTKind::String: {
+                auto len = (u32)module->str(ast.stringConst()).size();
+                if (len == 0)
+                    return module->sliceType(module->i8Type());
+                return module->arrayType(module->i8Type(), len);
+            }
             default:
                 unreachable("Invalid AST node ", ast, " to compute late natural type.");
         }
@@ -1062,7 +1066,7 @@ namespace clover {
             case ASTKind::Char:
                 return toType(module, infer(ctx, function, ast)).type(module);
             case ASTKind::String:
-                return module->arrayType(module->i8Type(), (u32)module->str(ast.stringConst()).size());
+                return naturalType(ast);
 
             case ASTKind::ResolvedFunction: {
                 return ast.resolvedFunction()->type();
@@ -1181,7 +1185,7 @@ namespace clover {
                     unify(module->charType(), parentType, pattern, ctx);
                 return module->charType();
             case ASTKind::String: {
-                Type type = module->arrayType(module->i8Type(), (u32)module->str(pattern.stringConst()).size());
+                Type type = naturalType(pattern);
                 if (parentType)
                     unify(type, parentType, pattern, ctx);
                 return type;
@@ -1292,6 +1296,12 @@ namespace clover {
 
     bool isOverloadedFunction(Function* function, AST ast) {
         return ast.kind() == ASTKind::ResolvedOverloads;
+    }
+
+    bool hasSplat(AST ast) {
+        for (u32 i = 0; i < ast.arity(); i ++) if (ast.child(i).kind() == ASTKind::Splat)
+            return true;
+        return false;
     }
 
     void evaluateConstants(Module* module, Function* function);
@@ -1604,9 +1614,21 @@ namespace clover {
             // Operations on indexed containers
 
             case ASTKind::String:
-                return fromType(module->arrayType(module->i8Type(), (u32)module->str(ast.stringConst()).size()));
+                return fromType(naturalType(ast));
 
             case ASTKind::List: {
+                if (hasSplat(ast)) {
+                    varType = module->varType(ast);
+                    ast.setType(varType);
+                    ctx.ensureResolved(varType);
+                    for (u32 i : indices(ast)) {
+                        auto child = inferChild(ctx, function, ast, i);
+                        if (ast.child(i).kind() == ASTKind::Splat)
+                            ctx.constraints->constrainOrder(toType(module, child).type(module), varType);
+                    }
+                    return fromNodeType(ast);
+                }
+
                 varType = module->varType();
                 ctx.ensureResolved(varType);
                 if (ast.arity() == 0)
@@ -1701,8 +1723,27 @@ namespace clover {
 
             // Operations on types with fields
 
+            case ASTKind::Splat: {
+                value = inferChild(ctx, function, ast, 0);
+                ast.setType(toType(module, value).type(module));
+                return fromNodeType(ast);
+            }
+
             case ASTKind::Tuple: {
                 vec<Type> fieldTypes;
+
+                if (hasSplat(ast)) {
+                    varType = module->varType(ast);
+                    ast.setType(varType);
+                    ctx.ensureResolved(varType);
+                    for (u32 i : indices(ast)) {
+                        value = inferChild(ctx, function, ast, i);
+                        if (ast.child(i).kind() == ASTKind::Splat)
+                            ctx.constraints->constrainOrder(toType(module, value).type(module), varType);
+                    }
+                    return fromNodeType(ast);
+                }
+
                 for (u32 i : indices(ast)) {
                     value = inferChild(ctx, function, ast, i);
                     valueType = toType(module, value).type(module);
@@ -1877,6 +1918,20 @@ namespace clover {
                 // other stuff will break if this happens too.
                 assert(!type.isVar());
 
+                // If the constructor has a splat, then we defer this until
+                // refinement.
+
+                if (hasSplat(ast)) {
+                    auto varType = module->varType(ast);
+                    ctx.ensureResolved(varType);
+                    for (u32 i = 1; i < ast.arity(); i ++) {
+                        value = inferChild(ctx, function, ast, i);
+                        if (ast.child(i).kind() == ASTKind::Splat)
+                            ctx.constraints->constrainOrder(toType(module, value).type(module), varType);
+                    }
+                    return fromNodeType(ast);
+                }
+
                 // Construction nodes are split between two main cases.
                 //
                 // First, for user-defined struct/named types, values can be
@@ -1907,6 +1962,7 @@ namespace clover {
                     // input into any one particular kind of pointer or
                     // slice type too early.
                     type_assert(ast.arity() == 2);
+                    type_assert(ast.child(1).kind() != ASTKind::Splat);
                     inferChild(ctx, function, ast, 1);
                     ctx.checkLater(ast);
                     return fromNodeType(ast);
@@ -1921,6 +1977,7 @@ namespace clover {
                     }
 
                     type_assert(ast.arity() == 2);
+                    type_assert(ast.child(1).kind() != ASTKind::Splat);
                     value = inferChild(ctx, function, ast, 1);
                     unify(value, type.asNamed().innerType(), ast, ctx);
                     return fromNodeType(ast);
@@ -2296,7 +2353,7 @@ namespace clover {
                 unifyOrDereference(module->charType(), input, pattern);
                 return RefineSuccess;
             case ASTKind::String:
-                unifyOrDereference(module->arrayType(module->i8Type(), (u32)module->str(pattern.stringConst()).size()), input, pattern);
+                unifyOrDereference(naturalType(pattern), input, pattern);
                 return RefineSuccess;
 
             case ASTKind::VarDecl:
@@ -2388,7 +2445,7 @@ namespace clover {
             clearTypes(child);
     }
 
-    Type instantiateSignature(AST newDecl) {
+    Type instantiateSignature(AST newDecl, TypeIndex variadicParameters) {
         Module* module = newDecl.module;
         AST returnExpr = newDecl.child(0);
         AST parameters = newDecl.child(2);
@@ -2411,6 +2468,8 @@ namespace clover {
             }
             assert(parameters.child(i).kind() == ASTKind::VarDecl);
             parameters.setChild(i, resolveNode(newScope, parameters, parameters.child(i)));
+            if (i == parameters.arity() - 1 && variadicParameters != InvalidType)
+                parameters.child(i).setType(module->type(variadicParameters));
             parameterTypes.push(parameters.child(i).type());
             if (!parameters.child(i).child(1).missing())
                 parameters.child(i).child(1).varInfo(newScope->function).type = parameters.child(i).typeIndex();
@@ -2503,6 +2562,37 @@ namespace clover {
             if (!isTypeParameter(parent, call.child(i + 1)))
                 numNonTypeParameters ++;
         }
+
+        TypeIndex variadicType = Limits::InvalidType;
+        if (generic->isVariadic) {
+            u32 nonTypeParameterIndex = 0;
+            vec<TypeIndex> varargs;
+            vec<IndexedAST> args;
+            auto funcType = module->type(generic->genericType).asFunc();
+            for (u32 i = 0; i < call.arity() - 1; i ++) {
+                if (isTypeParameter(parent, call.child(i + 1)))
+                    continue;
+                if (nonTypeParameterIndex >= funcType.parameterCount() - 1) {
+                    auto dest = funcType.parameterType(funcType.parameterCount() - 1);
+                    if (dest.isConcrete())
+                        varargs.push(dest.index);
+                    else {
+                        Type varargType = expand(inferredType(ctx, parent, call.child(i + 1)));
+                        if (!varargType.isConcrete() || varargType.isRange())
+                            varargType = canonicalTypeInBounds(module->types, lowerBound(varargType), upperBound(varargType));
+                        varargs.push(varargType.index);
+                    }
+                    args.push(call.indexedChild(i + 1));
+                }
+                nonTypeParameterIndex ++;
+            }
+            IndexedAST tuple = call.module->add(ASTKind::Tuple, span(args[0].origin(), args.back().origin()), call.scope(), module->tupleType(varargs), args).reconstituteOrigin();
+            call.setArity(call.arity() - args.size() + 1);
+            call.setChild(call.arity() - 1, tuple);
+            variadicType = tuple.typeIndex();
+            numNonTypeParameters -= args.size() - 1;
+        }
+
         SignatureKey key = SignatureKey::create(numNonTypeParameters, methodScope);
 
         // TODO: Add an alternate path for the case that we explicitly specify
@@ -2569,7 +2659,7 @@ namespace clover {
         // Instantiate the signature, by clearing previously resolved types,
         // redefining generic type variables, and re-resolving the parameter
         // and return type definitions to get a fresh function type.
-        Type type = instantiateSignature(newDecl);
+        Type type = instantiateSignature(newDecl, variadicType);
         newFunction->typeIndex = type.index;
         newDecl.setType(type);
 
@@ -2684,7 +2774,9 @@ namespace clover {
             rank += 1;
         for (u32 i = 0; i < arity; i ++) {
             auto argType = types->get(argumentTypes[i]);
-            auto parameterType = funcType.asFunc().parameterType(i);
+            auto parameterType = (overload->isVariadic && i == arity - 1)
+                ? funcType.asFunc().parameterType(arity - 1)
+                : funcType.asFunc().parameterType(i);
             auto prevRank = rank;
             if (canUnify(argType, parameterType, ast)) {
                 if (expand(argType) == expand(parameterType) && !overload->isGeneric)
@@ -2709,6 +2801,8 @@ namespace clover {
 
         if (!overload->isGeneric)
             rank *= value; // Prioritize non-generic functions.
+        if (!overload->isVariadic)
+            rank *= value; // Prioritize non-variadic functions.
 
         return rank;
     }
@@ -2767,7 +2861,7 @@ namespace clover {
             auto type = expand(overload->type());
             type_assert(type.isFunc());
             auto funcType = type.asFunc();
-            if (argumentTypes.size() != funcType.asFunc().parameterCount())
+            if (!overload->isVariadic && argumentTypes.size() != funcType.asFunc().parameterCount())
                 return;
             if (hasTypeParameters && !overload->isGeneric)
                 return;
@@ -2885,13 +2979,20 @@ namespace clover {
         if (!canUnify(funcType.returnType(), returnType, ast))
             return CallResolution();
         u32 remainingTypeParameters = ast.child(0).kind() == ASTKind::ResolvedFunction ? ast.child(0).resolvedFunction()->typeParameterDecls.size() : 0;
+        bool isVariadic = ast.child(0).kind() == ASTKind::ResolvedFunction ? ast.child(0).resolvedFunction()->isVariadic : false;
         u32 nonTypeParameters = 0;
         for (u32 i = 1; i < ast.arity(); i ++) {
             if (isTypeParameter(function, ast.child(i)))
                 continue;
             auto arg = inferredType(ctx, function, ast.child(i));
-            type_assert(nonTypeParameters < funcType.asFunc().parameterCount());
-            auto parameterType = funcType.asFunc().parameterType(nonTypeParameters ++);
+            Type parameterType;
+            if (isVariadic && nonTypeParameters >= funcType.asFunc().parameterCount() - 1) {
+                parameterType = funcType.asFunc().parameterType(funcType.asFunc().parameterCount() - 1);
+                nonTypeParameters ++;
+            } else {
+                type_assert(nonTypeParameters < funcType.asFunc().parameterCount());
+                parameterType = funcType.asFunc().parameterType(nonTypeParameters ++);
+            }
             if (!canUnify(arg, parameterType, ast))
                 return CallResolution();
         }
@@ -2905,7 +3006,12 @@ namespace clover {
             if (isTypeParameter(function, ast.child(i)))
                 continue;
             auto arg = inferredType(ctx, function, ast.child(i));
-            auto parameterType = expand(funcType.asFunc().parameterType(nonTypeParameters ++));
+            Type parameterType;
+            if (isVariadic && nonTypeParameters >= funcType.asFunc().parameterCount() - 1) {
+                parameterType = funcType.asFunc().parameterType(funcType.asFunc().parameterCount() - 1);
+                nonTypeParameters ++;
+            } else
+                parameterType = funcType.asFunc().parameterType(nonTypeParameters ++);
             if (expand(parameterType).isConcrete())
                 unify(arg, parameterType, ast, ctx);
         }
@@ -2940,8 +3046,8 @@ namespace clover {
         bool mustExpand;
     };
 
-    bool isConst(ASTKind kind) {
-        switch (kind) {
+    bool isConst(AST ast) {
+        switch (ast.kind()) {
             case ASTKind::Int:
             case ASTKind::Unsigned:
             case ASTKind::Float:
@@ -2949,13 +3055,14 @@ namespace clover {
             case ASTKind::Bool:
             case ASTKind::String:
                 return true;
+            case ASTKind::Paren:
+                // We can wind up wrapping constants in parentheses sometimes
+                // when we don't have the luxury of replacing a branch node
+                // with a leaf. So we look one layer deep.
+                return isConst(ast.child(0));
             default:
                 return false;
         }
-    }
-
-    bool isConst(AST ast) {
-        return isConst(ast.kind());
     }
 
     Value evaluateConst(AST ast) {
@@ -2972,6 +3079,8 @@ namespace clover {
                 return boxBool(ast.boolConst());
             case ASTKind::String:
                 return makeString(ast.module->str(ast.stringConst()));
+            case ASTKind::Paren:
+                return evaluateConst(ast.child(0));
             default:
                 unreachable("Tried to evaluate non-constant node ", ast);
         }
@@ -2989,12 +3098,30 @@ namespace clover {
                     if (assignment == Bottom)
                         return { NotEnoughInformation, none<u64>(), false };
                     baseType.asVar().makeEqual(assignment);
+                    baseType = assignment;
                 }
+
                 binding.setType(baseType);
+
                 if (baseType.isTuple())
                     return { RefineSuccess, some<u64>(baseType.asTuple().count()), true };
                 if (baseType.isArray() && !baseType.asArray().isTop() && !baseType.asArray().isBottom())
                     return { RefineSuccess, some<u64>(baseType.asArray().length()), false };
+
+                if (baseType.isPtr()) {
+                    auto element = expand(baseType.asPtr().elementType());
+                    if (element.isVar()) {
+                        Type assignment = canonicalTypeInBounds(module->types, lowerBound(element), upperBound(element));
+                        if (assignment == Bottom)
+                            return { NotEnoughInformation, none<u64>(), false };
+                        element.asVar().makeEqual(assignment);
+                        element = assignment;
+                    }
+                    if (element.isTuple())
+                        return { RefineSuccess, some<u64>(element.asTuple().count()), true };
+                    if (element.isArray() && !element.asArray().isTop() && !element.asArray().isBottom())
+                        return { RefineSuccess, some<u64>(element.asArray().length()), false };
+                }
                 return { RefineSuccess, none<u64>(), false };
             }
 
@@ -3032,6 +3159,74 @@ namespace clover {
             default:
                 unreachable("Invalid binding in loop: ", ASTWithParent { ast, ast.child(child) });
         }
+    }
+
+    struct SplatRefinementResult {
+        RefinementResult didRefine;
+        AST newNode;
+    };
+
+    RefinementResult expandSplat(InferenceContext& ctx, Function* function, AST splat, vec<IndexedAST>& bindings, vec<IndexedAST>& nodes) {
+        Module* module = splat.module;
+        auto base = splat.indexedChild(0);
+        Type srcType = expand(inferredType(ctx, function, base));
+        Type baseType = dereferenceIfPointer(module, srcType, false);
+        bool didDereference = baseType.index != srcType.index;
+
+        while (baseType.isVar()) {
+            Type assignment = canonicalTypeInBounds(module->types, baseType.asVar().lowerBound(), baseType.asVar().upperBound());
+            if (assignment.isPtr() && !didDereference) {
+                baseType = assignment = assignment.asPtr().elementType();
+                didDereference = true;
+                continue;
+            }
+            if (assignment == Bottom)
+                return NotEnoughInformation;
+            break;
+        }
+
+        if (baseType.isVar())
+            baseType = concreteType(module, baseType);
+
+        if (baseType.isTuple()) {
+            auto var = module->addTempNode(function, baseType);
+            bindings.push(module->add(ASTKind::VarDecl, splat.origin(), splat.scope(), baseType, Missing, var, base).reconstituteOrigin());
+            auto tupleType = baseType.asTuple();
+            for (u32 i = 0; i < tupleType.count(); i ++)
+                nodes.push(module->add(ASTKind::GetField, splat.origin(), splat.scope(), tupleType.fieldType(i), var, FieldId(i)).reconstituteOrigin());
+            return RefineSuccess;
+        } else if (baseType.isArray()) {
+            auto var = module->addTempNode(function, baseType);
+            bindings.push(module->add(ASTKind::VarDecl, splat.origin(), splat.scope(), baseType, Missing, var, base).reconstituteOrigin());
+            auto arrayType = baseType.asArray();
+            type_assert(!arrayType.isBottom() && !arrayType.isTop());
+            for (u32 i = 0; i < arrayType.length(); i ++)
+                nodes.push(module->add(ASTKind::GetIndex, splat.origin(), splat.scope(), arrayType.elementType(), var,
+                    module->add(ASTKind::Unsigned, Constant::UnsignedConst(i)).withOrigin(splat.origin())).reconstituteOrigin());
+            return RefineSuccess;
+        }
+        unreachable("TODO: Non-compile-time-known splats.");
+    }
+
+    SplatRefinementResult expandSplats(InferenceContext& ctx, Function* function, AST ast) {
+        vec<IndexedAST> bindings, newChildren;
+        for (u32 i = 0; i < ast.arity(); i ++) {
+            if (ast.child(i).kind() == ASTKind::Splat) {
+                if (expandSplat(ctx, function, ast.child(i), bindings, newChildren) == NotEnoughInformation)
+                    return { NotEnoughInformation, AST() };
+                continue;
+            }
+            newChildren.push(ast.indexedChild(i));
+        }
+        IndexedAST expanded = ast.module->add(ast.kind(), ast.origin(), ast.scope(), ast.type(), newChildren).reconstituteOrigin();
+        if (bindings.size())
+            expanded = ast.module->add(ASTKind::Do, ast.origin(), ast.scope(), ast.type(), bindings, expanded).reconstituteOrigin();
+        if UNLIKELY(config::verboseUnify >= 3)
+            println("[TYPE]\tExpanded splats from ", ast, " to ", expanded);
+        ast = ast.module->replace(ast, expanded);
+        while (ast.kind() == ASTKind::Do)
+            ast = ast.child(ast.arity() - 1);
+        return { RefineSuccess, ast };
     }
 
     RefinementResult refine(InferenceContext& ctx, Function* function, AST ast, Type refinedType) {
@@ -3499,16 +3694,35 @@ namespace clover {
             case ASTKind::AddrIndex:
             case ASTKind::EnsureAddrIndex:
             case ASTKind::SetIndex: {
-                Type baseType = inferredType(ctx, function, ast.child(0));
-                baseType = dereferenceIfPointer(module, baseType, ast.kind() != ASTKind::GetIndex);
+                Type srcType = inferredType(ctx, function, ast.child(0));
+                Type baseType = dereferenceIfPointer(module, srcType, ast.kind() != ASTKind::GetIndex);
 
-                if (baseType.isVar()) {
+                bool didDereference = baseType.index != srcType.index;
+
+                while (baseType.isVar()) {
                     Type assignment = canonicalTypeInBounds(baseType.types, baseType.asVar().lowerBound(), baseType.asVar().upperBound());
+                    if (assignment.isPtr() && !didDereference) {
+                        baseType = assignment = assignment.asPtr().elementType();
+                        didDereference = true;
+                        continue;
+                    }
                     if (assignment == Bottom)
                         return NotEnoughInformation;
+                    break;
                 }
 
                 Type elementType = tryGetElementTypeOf(module, baseType, ast.kind() != ASTKind::GetIndex);
+
+                if (!elementType && baseType.isTuple()) {
+                    // Tuple length is a builtin. Because it's a constant, we
+                    // replace the whole shebang with a constant. Unfortunately
+                    // we don't have the parent handy, so we need to wrap it in
+                    // parentheses so we aren't left with a leaf node.
+
+                    auto constant = module->add(ASTKind::Unsigned, Constant::UnsignedConst(baseType.asTuple().count())).withOrigin(ast.origin());
+                    module->replace(ast, module->add(ASTKind::Paren, ast.origin(), ast.scope(), naturalType(constant), constant).reconstituteOrigin());
+                    return RefineSuccess;
+                }
 
                 if (!elementType) {
                     // Fall back to method call.
@@ -3571,9 +3785,113 @@ namespace clover {
                 return RefineSuccess;
             }
 
+            case ASTKind::Tuple: {
+                assert(hasSplat(ast));
+                auto expansion = expandSplats(ctx, function, ast);
+                if (expansion.didRefine == NotEnoughInformation)
+                    return NotEnoughInformation;
+                ast = expansion.newNode;
+                vec<TypeIndex> fieldTypes;
+                for (AST child : ast) {
+                    auto varType = module->varType();
+                    ctx.ensureResolved(varType);
+                    unify(inferredType(ctx, function, child), varType, ast, ctx);
+                    fieldTypes.push(varType.index);
+                }
+                auto tuple = module->tupleType(fieldTypes);
+                unify(tuple, refinedType, ast, ctx);
+                return RefineSuccess;
+            }
+
+            case ASTKind::List: {
+                assert(hasSplat(ast));
+                auto expansion = expandSplats(ctx, function, ast);
+                if (expansion.didRefine == NotEnoughInformation)
+                    return NotEnoughInformation;
+                ast = expansion.newNode;
+                auto varType = module->varType();
+                for (AST child : ast)
+                    unify(inferredType(ctx, function, child), varType, ast, ctx);
+                if (ast.arity() == 0)
+                    unify(module->sliceType(varType), refinedType, ast, ctx);
+                else
+                    unify(module->arrayType(varType, ast.arity()), refinedType, ast, ctx);
+                return RefineSuccess;
+            }
+
+            case ASTKind::Construct: {
+                assert(hasSplat(ast));
+                auto expansion = expandSplats(ctx, function, ast);
+                if (expansion.didRefine == NotEnoughInformation)
+                    return NotEnoughInformation;
+                ast = expansion.newNode;
+
+                auto type = ast.type();
+                if (type.isNum() || type == Char) {
+                    type_assert(ast.arity() == 2);
+                    ctx.checkLater(ast);
+                    unifyInPlace(module->voidType(), refinedType, ast);
+                    return RefineSuccess;
+                }
+
+                if (type.isPtr() || type.isSlice()) {
+                    type_assert(ast.arity() == 2);
+                    ctx.checkLater(ast);
+                    unifyInPlace(module->voidType(), refinedType, ast);
+                    return RefineSuccess;
+                }
+
+                if (type.isNamed()) {
+                    // Named types can be constructed with a single parameter.
+
+                    if (ast.arity() == 1) {
+                        type_assert(type.asNamed().innerType() == Void);
+                        unifyInPlace(module->voidType(), refinedType, ast);
+                        return RefineSuccess;
+                    }
+
+                    type_assert(ast.arity() == 2);
+                    auto valueType = inferredType(ctx, function, ast.child(1));
+                    unify(valueType, type.asNamed().innerType(), ast, ctx);
+                    unifyInPlace(module->voidType(), refinedType, ast);
+                    return RefineSuccess;
+                }
+
+                if (type.isTuple()) {
+                    type_assert(ast.arity() == type.asTuple().count() + 1);
+                    for (u32 i = 1; i < ast.arity(); i ++) {
+                        auto valueType = inferredType(ctx, function, ast.child(i));
+                        unify(valueType, type.asTuple().fieldType(i - 1), ast, ctx);
+                    }
+                    unifyInPlace(module->voidType(), refinedType, ast);
+                    return RefineSuccess;
+                }
+
+                if (type.isStruct()) {
+                    if (ast.arity() != type.asStruct().count() + 1)
+                        type_error("Incorrect number of parameters for constructor ", ast);
+                    for (u32 i = 1; i < ast.arity(); i ++) {
+                        auto valueType = inferredType(ctx, function, ast.child(i));
+                        unify(valueType, type.asStruct().fieldType(i - 1), ast, ctx);
+                    }
+                    unifyInPlace(module->voidType(), refinedType, ast);
+                    return RefineSuccess;
+                }
+
+                type_error("Invalid constructor call '", ast, "' for type '", type, "'.");
+            }
+
             case ASTKind::Call:
             case ASTKind::CallMethod: {
                 CallResolution resolution;
+
+                if (hasSplat(ast)) {
+                    auto expansion = expandSplats(ctx, function, ast);
+                    if (expansion.didRefine == NotEnoughInformation)
+                        return NotEnoughInformation;
+                    ast = expansion.newNode;
+                }
+
                 if (isOverloadedFunction(function, ast.child(0))) {
                     for (u32 i = 1; i < ast.arity(); i ++) {
                         if (isTypeParameter(function, ast.child(i)))
@@ -4314,8 +4632,19 @@ namespace clover {
 
                 // First we make sure we're greater than all of our subtypes...
 
-                for (Constraint constraint : constraints.constraints[i])
+                bool canRefine = true;
+                for (Constraint constraint : constraints.constraints[i]) {
+                    if (constraint.kind == Constraint::Order) {
+                        auto other = expand(constraints.types->get(constraints.constrainedTypes[constraint.index]));
+                        if (other.isVar()) {
+                            auto assignment = canonicalTypeInBounds(constraints.types, lowerBound(other), upperBound(other));
+                            if (assignment == Bottom)
+                                canRefine = true; // Only refine if the types we're refining from have nontrivial assignments.
+                        }
+                        continue;
+                    }
                     processSubtypeConstraint(type, constraint);
+                }
 
                 // Next, on the first iteration, if we had any ordering
                 // constraints, we know we need to be refined. So we refine()
@@ -4323,7 +4652,7 @@ namespace clover {
 
                 bool preserveOrderingConstraints = false;
 
-                if (constraints.constraints[i].doesNeedRefinement()) {
+                if (canRefine && constraints.constraints[i].doesNeedRefinement()) {
                     assert(origType.isVar());
                     assert(origType.asVar().hasOwner());
 
@@ -4345,7 +4674,7 @@ namespace clover {
                 // refinement, but another type that does need refinement was
                 // forwarded to it.
 
-                if UNLIKELY(constraints.constraints[i].hasRefinementList) {
+                if UNLIKELY(canRefine && constraints.constraints[i].hasRefinementList) {
                     auto& list = constraints.constraints[i].refinementList(constraints);
 
                     if UNLIKELY(config::verboseUnify >= 3) {
@@ -4716,6 +5045,10 @@ namespace clover {
                         error(module, ast.childOrigin(1), "Couldn't evaluate array size expression '", snippet(ast, 1), "' to an integer.");
                         continue;
                     }
+                    if (size == 0)
+                        error(module, ast.childOrigin(1), "Array type dimension must be greater than zero.");
+                    else if (size >= 0x100000000ull)
+                        error(module, ast.childOrigin(1), "Array type dimension must be a positive 32-bit integer.");
                     ast.type().asVar().makeEqual(module->arrayType(evaluateType(module, function, ast.child(0)), size));
                     ast.setType(expand(ast.type()));
                     break;

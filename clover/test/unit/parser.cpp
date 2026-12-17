@@ -817,7 +817,7 @@ TEST(parse_bad_tuple) {
     auto missingSep = PARSE("(a, b c)");
     ASSERT_DID_ERROR(missingSep);
 
-    auto extraSep = PARSE("(a, b, c,)");
+    auto extraSep = PARSE("(a, b, c,,)");
     ASSERT_DID_ERROR(extraSep);
 
     auto unterminated = PARSE("(a, b, c");

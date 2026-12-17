@@ -454,6 +454,12 @@ namespace clover {
             return staticrefValue(module->str(name));
         }
 
+        JasmineOperand emptyRef(Type type) {
+            if (isAtom(type))
+                return atomRef(type);
+            return jasmine_imm(jasmine_current_function(builder), 0);
+        }
+
         map<TypeIndex, Symbol> atoms;
 
         JasmineOperand stringRef(Symbol string) {
@@ -2714,7 +2720,7 @@ namespace clover {
                 JasmineValue value;
                 if (destType.isSlice()) {
                     array<JasmineValue, 2> values;
-                    values[0] = genCtx.stringRefValue(init.stringConst());
+                    values[0] = text.size() == 0 ? jasmine_integer_value(genCtx.output, JASMINE_TYPE_PTR, 0) : genCtx.stringRefValue(init.stringConst());
                     values[1] = jasmine_integer_value(genCtx.output, genCtx.sizeType(), text.size());
                     value = jasmine_struct_value(genCtx.output, genCtx.lower(destType), values.begin(), values.size());
                 } else
@@ -3123,22 +3129,29 @@ namespace clover {
 
             case ASTKind::String: {
                 auto sym = ast.stringConst();
+                auto text = ast.module->str(sym);
                 auto value = genCtx.stringRef(sym);
                 result = genCtx.temp();
-                jasmine_append_load(builder, jasmine_make_array_type(genCtx.output, JASMINE_TYPE_I8, module->str(sym).size()), result, value);
+                if (text.size() > 0)
+                    jasmine_append_load(builder, jasmine_make_array_type(genCtx.output, JASMINE_TYPE_I8, module->str(sym).size()), result, value);
                 if (destType.isSlice()) {
                     auto tmp = result;
                     auto addr = genCtx.temp();
                     result = genCtx.temp();
                     auto loweredSlice = genCtx.lower(destType);
-                    jasmine_append_addr(builder, JASMINE_TYPE_PTR, addr, tmp);
-                    jasmine_append_set_field(builder, loweredSlice, result, 0, addr);
+                    if (text.size() > 0) {
+                        jasmine_append_addr(builder, JASMINE_TYPE_PTR, addr, tmp);
+                        jasmine_append_set_field(builder, loweredSlice, result, 0, addr);
+                    } else
+                        jasmine_append_set_field(builder, loweredSlice, result, 0, genCtx.imm(0));
                     jasmine_append_set_field(builder, loweredSlice, result, 1, genCtx.imm(module->str(sym).size()));
                 }
                 return result;
             }
 
             case ASTKind::Tuple: {
+                if (destType == Void)
+                    return JASMINE_INVALID_OPERAND;
                 auto tupleType = destType.asTuple();
                 auto loweredTuple = genCtx.lower(tupleType);
                 auto result = genCtx.temp();
@@ -3255,7 +3268,7 @@ namespace clover {
             case ASTKind::VarDecl:
                 if (isNonStaticVar(ast.child(1))) {
                     // Local variable declaration, a simple move.
-                    if (ast.child(2).missing() || ast.child(2).kind() == ASTKind::Uninit)
+                    if (ast.child(2).missing() || ast.child(2).kind() == ASTKind::Uninit || genCtx.isSizeZeroType(typeOf(ast)))
                         jasmine_append_var(builder, genCtx.lower(typeOf(ast)), genCtx.local(ast.child(1).variable()));
                     else {
                         value = generate(genCtx, builder, ast.child(2), typeOf(ast));
@@ -3271,7 +3284,7 @@ namespace clover {
                         jasmine_define_static(genCtx.output, genCtx.lower(typeOf(ast)), name.data(), name.size(), createStaticInitializer(genCtx, ast.child(2), typeOf(ast)));
                     else if (!ast.child(2).missing()) {
                         jasmine_define_static_uninit(genCtx.output, genCtx.lower(typeOf(ast)), name.data(), name.size());
-                        if (ast.child(2).kind() != ASTKind::Uninit) {
+                        if (ast.child(2).kind() != ASTKind::Uninit && !genCtx.isSizeZeroType(typeOf(ast))) {
                             value = generate(genCtx, builder, ast.child(2), typeOf(ast));
                             jasmine_append_store(builder, genCtx.lower(typeOf(ast)), genCtx.global(ast.child(1).variable()), value);
                         }
@@ -3296,7 +3309,8 @@ namespace clover {
                 // genCtx.local() to get the value for this reason.
                 value = generate(genCtx, builder, ast.child(1), typeOf(ast));
                 auto dest = genCtx.local(ast.child(0).variable());
-                jasmine_append_mov(builder, genCtx.lower(typeOf(ast)), genCtx.local(ast.child(0).variable()), value);
+                if (!genCtx.isEmptyType(typeOf(ast)))
+                    jasmine_append_mov(builder, genCtx.lower(typeOf(ast)), genCtx.local(ast.child(0).variable()), value);
                 return coerce(genCtx, builder, destType, typeOf(ast), dest);
             }
 
@@ -3473,6 +3487,8 @@ namespace clover {
 
             case ASTKind::Assign: {
                 auto src = generate(genCtx, builder, ast.child(1), typeOf(ast, 0));
+                if (genCtx.isSizeZeroType(typeOf(ast, 0)))
+                    return JASMINE_INVALID_OPERAND;
                 if (isNonStaticVar(ast.child(0)))
                     jasmine_append_mov(builder, genCtx.lower(typeOf(ast, 0)), genCtx.local(ast.child(0).variable()), src);
                 else if (ast.child(0).kind() == ASTKind::Global)
@@ -3657,6 +3673,8 @@ namespace clover {
             case ASTKind::Deref: {
                 auto ptrType = typeOf(ast, 0);
                 auto resultType = ptrType.asPtr().elementType();
+                if (genCtx.isSizeZeroType(resultType))
+                    return JASMINE_INVALID_OPERAND;
                 auto src = generate(genCtx, builder, ast.child(0), ptrType);
                 auto dest = genCtx.temp();
                 jasmine_append_load(builder, genCtx.lower(resultType), dest, src);
@@ -3671,6 +3689,8 @@ namespace clover {
                     generate(genCtx, builder, base, resultType);
                     base = base.child(0);
                 }
+                if (genCtx.isEmptyType(typeOf(ast, 0)))
+                    return genCtx.emptyRef(typeOf(ast, 0));
                 if (isNonStaticVar(base))
                     jasmine_append_addr(builder, JASMINE_TYPE_PTR, dest, genCtx.local(base.variable()));
                 else if (base.kind() == ASTKind::Global)

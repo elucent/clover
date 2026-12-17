@@ -786,12 +786,15 @@ namespace clover {
             case ASTKind::VarDecl: {
                 ast.setScope(currentScope);
                 AST pattern = ast.child(1);
-                if (isIdentifier(pattern)) {
+                if (isIdentifier(pattern) || pattern.kind() == ASTKind::Splat) {
+                    AST name = pattern.kind() == ASTKind::Splat ? pattern.child(0) : pattern;
+                    if (pattern.kind() == ASTKind::Splat)
+                        pattern.setScope(currentScope);
                     VariableKind kind;
                     if (currentScope->kind == Scope::Kind::Type)
-                        currentScope->add(VariableKind::Member, ast, pattern.symbol());
+                        currentScope->add(VariableKind::Member, ast, name.symbol());
                     else
-                        currentScope->add(ast.kind() == ASTKind::VarDecl ? VariableKind::Variable : VariableKind::Constant, ast, pattern.symbol());
+                        currentScope->add(ast.kind() == ASTKind::VarDecl ? VariableKind::Variable : VariableKind::Constant, ast, name.symbol());
                 } else {
                     // This must be some kind of pattern...
                     computeScopes(module, imports, currentScope, ast.child(1));

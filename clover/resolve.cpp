@@ -28,6 +28,17 @@ namespace clover {
         }
     }
 
+    inline bool isParameterName(AST ast) {
+        return isIdentifier(ast) || (ast.kind() == ASTKind::Splat && isIdentifier(ast.child(0)));
+    }
+
+    Symbol parameterName(AST ast) {
+        if (ast.kind() == ASTKind::Splat)
+            ast = ast.child(0);
+        assert(isIdentifier(ast));
+        return ast.symbol();
+    }
+
     struct LateUse {
         ScopeIndex scope;
         NodeIndex node;
@@ -47,6 +58,7 @@ namespace clover {
         vec<LateUse, 8> lateUses;
         vec<NodeIndex, 8> addressOfs;
         vec<NodeIndex, 8> assignments;
+        vec<pair<NodeIndex, NodeIndex>, 8> splats;
         vec<TypeDecl> typeDecls;
 
         void enterTypeDecl(Scope* scope, vec<triple<Symbol, TypeIndex, IndexPair<u32, u32>>, 8>* discoveredTypeParameters, vec<TypeIndex>* instantiatedTypes) {
@@ -82,6 +94,10 @@ namespace clover {
                 });
                 change.replaceWith(module->add(ASTKind::GenericInst, change.origin(), InvalidScope, InvalidType, change.indexedCurrent(), paramNodes));
             }
+        }
+
+        void reportSplat(AST parent, AST splat) {
+            splats.push({ parent.node, splat.node });
         }
 
         bool isInTypeDecl() const {
@@ -623,7 +639,7 @@ namespace clover {
                     // So we can assert instead of providing a non-fatal error.
                     assert(!child.child(0).missing());
                     Type type = child.type();
-                    Symbol name = child.child(1).symbol();
+                    Symbol name = parameterName(child.child(1));
                     if (ast.kind() == ASTKind::NamedCaseDecl)
                         ast.setType(module->structType(sym, ast.scope(), Field(module->types, name, type), IsCase));
                     else if (inst) {
@@ -688,7 +704,7 @@ namespace clover {
                     if (member.kind() == ASTKind::VarDecl) {
                         assert(!member.child(0).missing());
                         Type type = member.type();
-                        Symbol name = member.child(1).symbol();
+                        Symbol name = parameterName(member.child(1));
                         builder.add(Field(module->types, name, type));
                     }
                 }
@@ -1308,6 +1324,19 @@ namespace clover {
         return call;
     }
 
+    bool checkArrayDimension(ChangePosition dim) {
+        assert(dim.current().kind() == ASTKind::Unsigned);
+        if (dim.current().uintConst() >= 0x100000000ull) {
+            error(dim.ast.module, dim.indexedCurrent().origin(), "Array type dimension must be a positive 32-bit integer.");
+            return false;
+        }
+        if (dim.current().uintConst() == 0) {
+            error(dim.ast.module, dim.indexedCurrent().origin(), "Array type dimension must be greater than zero.");
+            return false;
+        }
+        return true;
+    }
+
     void gatherOperands(Module* module, AST ast, vec<IndexedAST>& operands, ASTKind op) {
         if (ast.child(0).kind() == op)
             gatherOperands(module, ast.child(0), operands, op);
@@ -1517,15 +1546,14 @@ namespace clover {
                     resultType = module->sliceType(ptrType);
                     resultNode = module->add(ASTKind::SliceType, span(ptrNode.origin(), right.origin()), ast.scope(), resultType, ptrNode).reconstituteOrigin();
                 } else if (right.arity() == 1) {
-                    if (right.child(0).kind() == ASTKind::Unsigned && right.child(0).uintConst() >= 0x100000000ull) {
-                        error(module, { right, 0 }, "Array type dimension must be a positive 32-bit integer.");
-                        return module->add(ASTKind::Error);
-                    } else if (right.child(0).kind() != ASTKind::Unsigned) {
-                        resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
-                        resultType = module->varType();
-                    } else {
+                    if (right.child(0).kind() == ASTKind::Unsigned) {
+                        if (!checkArrayDimension({ right, 0 }))
+                            return module->add(ASTKind::Error);
                         auto size = right.child(0).uintConst();
                         resultType = module->arrayType(ptrType, (u32)size);
+                    } else {
+                        resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
+                        resultType = module->varType();
                     }
                     resultNode = module->add(ASTKind::ArrayType, span(ptrNode.origin(), right.origin()), ast.scope(), resultType, ptrNode, right.indexedChild(0)).reconstituteOrigin();
                     if (resultType.isVar())
@@ -1575,11 +1603,14 @@ namespace clover {
                 }
                 break;
             }
+            case ASTKind::Splat:
             case ASTKind::Ident:
             case ASTKind::Literal:
                 // A decl. It's a variable decl if the rhs was just an ident, a
                 // la i32* x. It's a function decl if the rhs was a call.
                 if (rhsIsCall) {
+                    if (right.kind() == ASTKind::Splat)
+                        error(module, right, "Expected identifier in function declaration.");
                     AST call = methodCall ? methodCall : calls.back();
                     vec<IndexedAST> arguments;
                     for (u32 i = 1; i < call.arity(); i ++) {
@@ -1590,8 +1621,8 @@ namespace clover {
                         } else if (child.kind() == ASTKind::NamedParameter) {
                             // Untyped argument with a default value.
                             arguments.push(module->add(ASTKind::VarDecl, child.origin(), InvalidScope, InvalidType, Missing, child.indexedChild(0), child.indexedChild(1)).reconstituteOrigin());
-                        } else if (isIdentifier(child)) {
-                            // Untyped argument with no default value.
+                        } else if (isParameterName(child)) {
+                            // Untyped possibly-variadic argument with no default value.
                             arguments.push(module->add(ASTKind::VarDecl, call.origin(), InvalidScope, InvalidType, Missing, child, Missing).reconstituteOrigin());
                         } else
                             arguments.push(child);
@@ -1815,15 +1846,14 @@ namespace clover {
                 AST lhs = resolveChild(module, ctx, refTraits, ast, 0, ExpectValue);
                 if (isTypeExpression(lhs, MayInstantiate)) {
                     Type resultType;
-                    if (ast.child(1).kind() == ASTKind::Unsigned && ast.child(1).uintConst() >= 0x100000000ull) {
-                        error(module, { ast, 1 }, "Array type dimension must be a positive 32-bit integer.");
-                        return module->add(ASTKind::Error);
-                    } else if (ast.child(1).kind() != ASTKind::Unsigned) {
-                        resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
-                        resultType = module->varType();
-                    } else {
+                    if (ast.child(1).kind() == ASTKind::Unsigned) {
+                        if (!checkArrayDimension({ ast, 1 }))
+                            return module->add(ASTKind::Error);
                         auto size = ast.child(1).uintConst();
                         resultType = module->arrayType(evaluateType(module, ctx, scope, lhs, { ast, 0 }, MayInstantiate), u32(size));
+                    } else {
+                        resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
+                        resultType = module->varType();
                     }
                     ast.setType(resultType);
                     ast.setKind(ASTKind::ArrayType);
@@ -1832,15 +1862,14 @@ namespace clover {
                 } else if (lhs.kind() == ASTKind::GetField && isTypeExpression(lhs.child(1), ForbidInstantiation)) {
                     Type fieldType = evaluateType(module, ctx, scope, lhs.child(1), {}, ForbidInstantiation);
                     Type resultType;
-                    if (ast.child(1).kind() == ASTKind::Unsigned && ast.child(1).uintConst() >= 0x100000000ull) {
-                        error(module, { ast, 1 }, "Array type dimension must be a positive 32-bit integer.");
-                        return module->add(ASTKind::Error);
-                    } else if (ast.child(1).kind() != ASTKind::Unsigned) {
-                        resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
-                        resultType = module->varType();
-                    } else {
+                    if (ast.child(1).kind() == ASTKind::Unsigned) {
+                        if (!checkArrayDimension({ ast, 1 }))
+                            return module->add(ASTKind::Error);
                         auto size = ast.child(1).uintConst();
                         resultType = module->arrayType(fieldType, u32(size));
+                    } else {
+                        resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
+                        resultType = module->varType();
                     }
                     auto size = ast.child(1).uintConst();
                     lhs.setChild(1, module->add(ASTKind::ArrayType, ast.origin(), ast.scope(), resultType, lhs.indexedChild(1), ast.indexedChild(1)));
@@ -1914,15 +1943,14 @@ namespace clover {
                     return module->add(ASTKind::Error);
                 }
                 Type resultType;
-                if (ast.child(1).kind() == ASTKind::Unsigned && ast.child(1).uintConst() >= 0x100000000ull) {
-                    error(module, { ast, 1 }, "Array type dimension must be a positive 32-bit integer.");
-                    return module->add(ASTKind::Error);
-                } else if (ast.child(1).kind() != ASTKind::Unsigned) {
-                    resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
-                    resultType = module->varType();
-                } else {
+                if (ast.child(1).kind() == ASTKind::Unsigned) {
+                    if (!checkArrayDimension({ ast, 1 }))
+                        return module->add(ASTKind::Error);
                     auto size = ast.child(1).uintConst();
                     resultType = module->arrayType(evaluateType(module, ctx, scope, base, { ast, 0 }, MayInstantiate), u32(size));
+                } else {
+                    resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
+                    resultType = module->varType();
                 }
                 ast.setKind(ASTKind::ArrayType);
                 ast.setType(resultType);
@@ -2121,8 +2149,8 @@ namespace clover {
                     if (isGenericTypeExpression(ast.child(0)))
                         ctx.reportGenericField({ ast, 0 }, ast.type());
                 }
-                if (isIdentifier(ast.child(1))) {
-                    auto entry = module->lookup(scope, ast.child(1).symbol());
+                if (isParameterName(ast.child(1))) {
+                    auto entry = module->lookup(scope, parameterName(ast.child(1)));
                     assert(entry);
                     entry.setType(ast.type());
                     resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
@@ -2168,10 +2196,18 @@ namespace clover {
                         function->locals[entry.index].type = arg.typeIndex();
                         break;
                     }
-                    case ASTKind::VarDecl:
-                        if (a.child(0).missing() && a.child(2).missing()) {
-                            AST arg = a;
-                            auto entry = module->naturalize(module->lookup(ast.scope(), arg.child(1).symbol()));
+                    case ASTKind::VarDecl: {
+                        AST arg = a;
+                        if (arg.child(1).kind() == ASTKind::Splat) {
+                            // Variadic!
+                            function->isVariadic = true;
+                            function->isGeneric = true; // All variadic functions are templates.
+                            if (i != ast.child(2).arity() - 1)
+                                error(module, arg.indexedChild(1), "Variadic parameter must be the last parameter of a function.");
+                            arg.setChild(1, arg.child(1).child(0));
+                        }
+                        if (arg.child(0).missing() && arg.child(2).missing()) {
+                            auto entry = module->naturalize(module->lookup(ast.scope(), parameterName(arg.child(1))));
                             if (entry && (entry.kind() == VariableKind::Type || entry.kind() == VariableKind::TypeParameter)) {
                                 arg.setChild(0, resolve(module, ctx, refTraits, ast.scope(), some<AST>(arg), arg.child(1), ExpectValue));
                                 arg.setChild(1, module->add(ASTKind::Missing));
@@ -2183,8 +2219,9 @@ namespace clover {
                             resolve(module, ctx, refTraits, ast.scope(), some<AST>(arg), arg.child(1), ExpectValue);
                             break;
                         } else
-                            resolveChild(module, ctx, NoRefTraits, a, 0, ExpectType);
+                            resolveChild(module, ctx, NoRefTraits, arg, 0, ExpectType);
                         break;
+                    }
                     default:
                         break;
                 }
@@ -2363,6 +2400,12 @@ namespace clover {
                 resolveChild(module, ctx, refTraits, ast, 0, ExpectValue);
                 if (isTypeExpression(ast.child(0), ForbidInstantiation))
                     ast.setKind(ASTKind::SizeOf);
+                return ast;
+            }
+            case ASTKind::Splat: {
+                assert(parent);
+                ctx.reportSplat(*parent, ast);
+                resolveChild(module, ctx, refTraits, ast, 0, ExpectValue);
                 return ast;
             }
             case ASTKind::Construct: {
@@ -2636,6 +2679,30 @@ namespace clover {
         }
     }
 
+    void resolveSplats(Module* module, ResolutionContext& ctx) {
+        for (const auto& [p, c] : ctx.splats) {
+            auto parent = module->node(p);
+            switch (parent.kind()) {
+                case ASTKind::Call:
+                case ASTKind::List:
+                case ASTKind::Tuple:
+                case ASTKind::Construct:
+                    break; // Allowed, and we don't need to fix up anything.
+                case ASTKind::Paren:
+                    // Splatting in a parenthetical implies it must be a tuple.
+                    parent.setKind(ASTKind::Tuple);
+                    break;
+                case ASTKind::CallMethod:
+                    if (parent.child(1).kind() == ASTKind::Splat)
+                        error(module, parent.childOrigin(1), "Splat expression is not permitted as the base of a method-style call.");
+                    break;
+                default:
+                    error(module, module->node(c).origin(), "Splatting is not permitted in this type of expression.");
+                    break;
+            }
+        }
+    }
+
     void validateResolution(Module* module, Function* fn, maybe<AST> parent, AST ast) {
         switch (ast.kind()) {
             case ASTKind::Ident:
@@ -2763,6 +2830,7 @@ namespace clover {
         resolveAccessChains(module, ast);
         resolveAssignments(module, ctx);
         resolveAddressOfs(module, ctx);
+        resolveSplats(module, ctx);
         return resolvedNode;
     }
 
@@ -2780,6 +2848,7 @@ namespace clover {
         resolveAccessChains(module, module->getTopLevel());
         resolveAssignments(module, ctx);
         resolveAddressOfs(module, ctx);
+        resolveSplats(module, ctx);
         artifact->update(ArtifactKind::ResolvedAST, module);
         if UNLIKELY(config::printResolvedTree)
             module->print(module->compilation), println();

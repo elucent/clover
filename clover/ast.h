@@ -1141,7 +1141,7 @@ namespace clover {
         vec<NodeIndex> constDeclOrder;
         vec<NodeIndex, 4> typeParameterDecls;
         u32 numTemps = 0;
-        bool isConst = false, isGeneric = false, isInstantiation = false, noMangling = false;
+        u32 isConst : 1 = 0, isGeneric : 1 = 0, isInstantiation : 1 = 0, noMangling : 1 = 0, isVariadic : 1 = 0;
         Function* generic = nullptr; // Generic version of this function we were instantiated from, if applicable.
         u64 genericHash = 0; // Hash of this function's body, used as a discriminator for the binary symbols of its instantiations.
         AST thisOperand;

@@ -351,6 +351,8 @@ namespace clover {
                             return module->addInitial(ASTKind::Tuple, origin(), tup);
                         }
                         visitor.read();
+                        if (visitor.peek().token == PunctuatorRightParen) // Allow trailing comma.
+                            break;
                         auto beforeToken = visitor.peek();
                         tup.push(parseExpression(module, visitor));
                         if (visitor.peek().token == PunctuatorColon) {
@@ -1435,6 +1437,19 @@ namespace clover {
         return ast;
     }
 
+    IndexedAST parseParameterName(Module* module, TokenVisitor& visitor) {
+        IndexedAST name = parseIdentifier(module, visitor);
+        if (visitor.peek().token == OperatorEllipsis) {
+            auto tok = visitor.read();
+            name = module->addInitial(ASTKind::Splat, origin(name, tok), name);
+        }
+        return name;
+    }
+
+    bool isParameterName(IndexedAST ast) {
+        return isIdentifier(ast) || (ast.kind() == ASTKind::Splat && isIdentifier(ast.indexedChild(0)));
+    }
+
     IndexedAST parseParameterTuple(Module* module, TokenVisitor& visitor, bool typeLevel) {
         assert(visitor.peek().token == PunctuatorLeftParen);
         visitor.ignoreWhitespace(visitor.peek().pos);
@@ -1486,7 +1501,7 @@ namespace clover {
                         lhs = module->addInitial(ASTKind::PtrType, origin(lhs, expr.indexedChild(i)), lhs);
 
                     IndexedAST name = expr.indexedChild(1);
-                    if (!isIdentifier(name))
+                    if (!isParameterName(name))
                         error(module, name, "Expected identifier in parameter declaration, found '", snippet(name), "'.");
 
                     IndexedAST init = module->add(ASTKind::Missing).positionless();
@@ -1498,7 +1513,7 @@ namespace clover {
                 } else if (visitor.peek().token != PunctuatorRightParen && visitor.peek().token != PunctuatorComma && visitor.peek().token != PunctuatorColon) {
                     // Try to parse a juxtaposition.
                     IndexedAST name = parsePrimaryNoSuffix(module, visitor);
-                    if (!isIdentifier(name))
+                    if (!isParameterName(name))
                         error(module, name, "Expected identifier in parameter declaration, found '", snippet(name), "'.");
                     IndexedAST value = module->add(ASTKind::Missing).positionless();
                     if (visitor.peek().token == PunctuatorColon) {
@@ -1506,7 +1521,7 @@ namespace clover {
                         value = parseExpression(module, visitor);
                     }
                     parameters.push(module->addInitial(ASTKind::VarDecl, origin(name, value.missing() ? name : value), expr, name, value));
-                } else if (isIdentifier(expr)) {
+                } else if (isParameterName(expr)) {
                     IndexedAST value = module->add(ASTKind::Missing).positionless();
                     Pos pos = visitor.peek().pos;
                     if (visitor.peek().token == PunctuatorColon) {
@@ -1612,7 +1627,7 @@ namespace clover {
 
         auto token = visitor.peek();
 
-        if (isIdentifier(signature)) {
+        if (isParameterName(signature)) {
             // Easy - we have a variable declaration. We proceed by parsing
             // any subsequent variable declarations in the group, and return
             // the group as a do-block.
@@ -1661,7 +1676,7 @@ namespace clover {
             vec<IndexedAST> arguments;
             for (u32 i = 1; i < signature.arity(); i ++) {
                 IndexedAST child = signature.indexedChild(i);
-                if (isIdentifier(child))
+                if (isParameterName(child))
                     arguments.push(module->addInitial(ASTKind::VarDecl, origin(child), Missing, child, Missing));
                 else
                     arguments.push(child);
@@ -1690,7 +1705,7 @@ namespace clover {
             vec<IndexedAST> arguments;
             for (u32 i = 2; i < signature.arity(); i ++) {
                 IndexedAST child = signature.indexedChild(i);
-                if (isIdentifier(child))
+                if (isParameterName(child))
                     arguments.push(module->addInitial(ASTKind::VarDecl, origin(child), Missing, child, Missing));
                 else
                     arguments.push(child);

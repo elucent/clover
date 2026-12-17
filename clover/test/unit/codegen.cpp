@@ -2219,6 +2219,114 @@ i32 test():
     ASSERT_EQUAL(test(), 42);
 }
 
+TEST(codegen_iterate_tuple) {
+    auto instance = COMPILE(R"(
+i32 test():
+    var tuple: (1, 2, 3)
+    var sum: 0
+    for x in tuple:
+        sum += x
+    return sum
+)");
+
+    auto exec = load(instance.artifact);
+    auto test = lookup<i32()>("test()i32", exec);
+
+    ASSERT_EQUAL(test(), 6);
+}
+
+TEST(codegen_iterate_tuple_zipped) {
+    auto instance = COMPILE(R"(
+bool test1():
+    var tuple: (0, 1, 2, 3), result: true
+    for x in tuple, y < |tuple|:
+        result = x == y and result
+    return result
+
+i32 test2():
+    var tuple: (1, 2, 3), arr: [4, 5, 6], sum: 0
+    for x in tuple, y in arr:
+        sum += x + y
+    return sum
+)");
+
+    auto exec = load(instance.artifact);
+
+    auto test1 = lookup<bool()>("test1()bool", exec);
+    ASSERT(test1());
+
+    auto test2 = lookup<i32()>("test2()i32", exec);
+    ASSERT_EQUAL(test2(), 21);
+}
+
+TEST(codegen_iterate_tuple_conditional) {
+    auto instance = COMPILE(R"(
+i32 test():
+    var tuple: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), sum: 0
+    for x in tuple until x > 8, i < 100 if i % 2 == 0:
+        sum += x
+    return sum # 2 + 4 + 6 + 8
+)");
+
+    auto exec = load(instance.artifact);
+
+    auto test = lookup<i32()>("test()i32", exec);
+    ASSERT_EQUAL(test(), 20);
+}
+
+TEST(codegen_splat_constructor) {
+    auto instance = COMPILE(R"(
+type Foo:
+    i32 x, y, z, w
+
+i32 Foo.mystery():
+    x + y + z + w
+
+i32 test1():
+    var tup: (1, 2, 3, 4)
+    var foo: Foo(tup...)
+    var smaller: (2, 3, 4)
+    var bar: Foo(1, smaller...)
+    var evensmaller: (2, 3)
+    var baz: Foo(1, evensmaller..., 4)
+    return foo.mystery() + bar.mystery() + baz.mystery()
+
+i32 test2():
+    var tup: (42,)
+    var num: tup... as i32
+    return num
+
+i32 test3():
+    var tup: ('a',)
+    var num: tup... as i32
+    return num
+
+type Cases:
+    type A
+    type B: i32
+use Cases.*
+
+i32 test4():
+    var a: A(()...)
+    var B(x): B((42,)...)
+    return x
+)");
+
+    auto exec = load(instance.artifact);
+
+    auto test1 = lookup<i32()>("test1()i32", exec);
+    ASSERT_EQUAL(test1(), 30);
+
+    auto test2 = lookup<i32()>("test2()i32", exec);
+    ASSERT_EQUAL(test2(), 42);
+
+    auto test3 = lookup<i32()>("test3()i32", exec);
+    ASSERT_EQUAL(test3(), 97);
+
+    auto test4 = lookup<i32()>("test4()i32", exec);
+    ASSERT_EQUAL(test4(), 42);
+}
+
 TEST(codegen_iterate_slice) {
     auto instance = COMPILE(R"(
 i32 test():

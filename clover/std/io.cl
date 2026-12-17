@@ -196,12 +196,12 @@ own i8[] read(File f):
 
 # Generic formatting functions.
 
-T read(type T, io):
+T read(type T, type IO, IO io):
     T value: uninit
     io.read(&value)
     return value
 
-fun read(io, u64* number):
+IO read(type IO, IO io, u64* number):
     var acc: 0, mul: 1
     while not io.eof?() and io.peekchar() >= i8('0') and io.peekchar() <= i8('9'):
         acc *= 10
@@ -211,7 +211,7 @@ fun read(io, u64* number):
     *number = acc
     return io
 
-fun read(io, i64* number):
+IO read(type IO, IO io, i64* number):
     i64 mul: 1
     if io.peekchar() == '-' as i8:
         mul = -1
@@ -221,11 +221,11 @@ fun read(io, i64* number):
     *number = num as i64 * mul
     return io
 
-fun write(io, i8[] string):
+IO write(type IO, IO io, i8[] string):
     io.put(string)
     return io
 
-fun write(io, u64 number):
+IO write(type IO, IO io, u64 number):
     if number == 0:
         return io.put('0' as i8)
     i8[] buffer: io.reserveOutput(20)
@@ -240,13 +240,13 @@ fun write(io, u64 number):
     io = io.advance(digits)
     return io
 
-fun write(io, i64 number):
+IO write(type IO, IO io, i64 number):
     if number < 0:
         io = io.put('-' as i8)
         number = -number
     io.write(number as u64)
 
-fun write(io, f64 number):
+IO write(type IO, IO io, f64 number):
     if number < 0:
         io = io.put('-' as i8)
         number = -number
@@ -263,14 +263,17 @@ fun write(io, f64 number):
         ndigits ++
     return io
 
-fun write(io, bool b):
+IO write(type IO, IO io, bool b):
     write(io, "true") if b else write(io, "false")
 
-void print(x):
-    write(stdout, x)
+IO write(type IO, IO io, items...):
+    write(io, item) for item in items
 
-void println(x):
-    print(x)
+void print(items...):
+    write(stdout, item) for item in items
+
+void println(items...):
+    write(stdout, item) for item in items
     stdout.put('\n' as i8)
 
 i8[] sprint(i8[] buffer, x):

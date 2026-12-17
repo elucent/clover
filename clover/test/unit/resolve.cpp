@@ -946,6 +946,46 @@ x ** y ** z
     ASSERT_EQUAL(exp.child(1).kind(), ASTKind::Exp);
 }
 
+TEST(resolve_splat) {
+    auto artifact = RESOLVE(R"(
+var xs: (1, 2, 3)
+
+type Foo:
+    i32 x, y, z
+fun foo(args...): args
+
+var a: foo(xs...)
+var b: 0.foo(xs...)
+var c: Foo(xs...)
+var d: xs... as Foo
+var e: [0, xs..., 4]
+var f: (0, xs..., 4)
+var g: (xs...)
+)");
+    auto module = artifact.as<Module>();
+
+    auto a = module->getTopLevel().child(3).child(2);
+    ASSERT_EQUAL(a.kind(), ASTKind::Call);
+
+    auto b = module->getTopLevel().child(4).child(2);
+    ASSERT_EQUAL(b.kind(), ASTKind::CallMethod);
+
+    auto c = module->getTopLevel().child(5).child(2);
+    ASSERT_EQUAL(c.kind(), ASTKind::Construct);
+
+    auto d = module->getTopLevel().child(6).child(2);
+    ASSERT_EQUAL(d.kind(), ASTKind::Construct);
+
+    auto e = module->getTopLevel().child(7).child(2);
+    ASSERT_EQUAL(e.kind(), ASTKind::List);
+
+    auto f = module->getTopLevel().child(8).child(2);
+    ASSERT_EQUAL(f.kind(), ASTKind::Tuple);
+
+    auto g = module->getTopLevel().child(9).child(2);
+    ASSERT_EQUAL(g.kind(), ASTKind::Tuple);
+}
+
 TEST(resolve_bad_undefined_var) {
     EXPECT_ERRORS;
     auto artifact = RESOLVE(R"(
@@ -1052,6 +1092,19 @@ TEST(resolve_bad_funtype_multiple_void_param) {
 alias Func: void(void, i32)
 )");
     ASSERT_DID_ERROR(artifact);
+}
+
+TEST(resolve_bad_array_type_size) {
+    EXPECT_ERRORS;
+    auto zeroSized = RESOLVE(R"(
+i32[0] array
+)");
+    ASSERT_DID_ERROR(zeroSized);
+
+    auto tooBig = RESOLVE(R"(
+i32[0x100000000] array
+)");
+    ASSERT_DID_ERROR(tooBig);
 }
 
 TEST(resolve_bad_array_type_multi_index) {
@@ -1200,4 +1253,26 @@ while true:
         break break continue
 )");
     ASSERT_DID_ERROR(continue3);
+}
+
+TEST(resolve_bad_splat) {
+    EXPECT_ERRORS;
+    auto splatInExpr = RESOLVE(R"(
+var xs: (1, 2, 3)
+xs... + 1
+)");
+    ASSERT_DID_ERROR(splatInExpr);
+
+    auto splatInToplevel = RESOLVE(R"(
+var xs: (1, 2, 3)
+xs...
+)");
+    ASSERT_DID_ERROR(splatInToplevel);
+
+    auto splatInCondition = RESOLVE(R"(
+void print(i32)
+var xs: (1, 2, 3)
+print(42) if xs...
+)");
+    ASSERT_DID_ERROR(splatInCondition);
 }
