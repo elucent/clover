@@ -673,12 +673,6 @@ namespace clover {
             addParameters(args...);
         }
 
-        inline void addParameter(RefTraits traits) {
-            assert(!(traits & Uninit));
-            if (traits & Own)
-                isOwn = true;
-        }
-
         inline void addParameter(const TypeIndex& type) {
             parameterTypes.push(Field(types, type));
         }
@@ -689,6 +683,12 @@ namespace clover {
 
         inline void addParameter(const Field& field) {
             parameterTypes.push(field);
+        }
+
+        inline void addParameter(RefTraits traits) {
+            assert(!(traits & Uninit));
+            if (traits & Own)
+                isOwn = true;
         }
 
         inline void setUnowned() {

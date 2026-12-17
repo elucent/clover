@@ -233,9 +233,9 @@ void bench():
     schedule()
 
     println("finished") # finished
-    println("qpkt count = ", qpktcount)    # qpkt count = 2326410
-    println("holdcount = ", holdcount)  # holdcount = 930563
-    println("These results are ", "correct" if qpktcount == Qpktcountval and holdcount == Holdcountval else "incorrect")
+    println("qpkt count = ", qpktcount) # qpkt count = 2326410
+    println("holdcount = ", holdcount) # holdcount = 930563
+    println("These results are ", "correct" if qpktcount == Qpktcountval and holdcount == Holdcountval else "incorrect") # These results are correct
     println("end of run")   # end of run
 
 bench()
