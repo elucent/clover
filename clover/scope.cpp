@@ -249,18 +249,19 @@ namespace clover {
         inTable.add(name.symbol);
     }
 
-    void Scope::addCapture(Module* module, const AST& ast, Scope* defScope, u32 index, Symbol name) {
+    void Scope::addCapture(Module* module, const AST& ast, TypeIndex type, Scope* defScope, u32 index, Symbol name) {
         if (entries.find(name) != entries.end()) {
             auto prev = entries.find(name)->value;
             const auto& varInfo = function ? function->locals[prev] : module->globals[prev];
             assert(varInfo.kind == VariableKind::Capture); // Shouldn't be possible to capture something we have a local def for anyway.
             assert(module->scopes[varInfo.defScope] == defScope && index == varInfo.index); // Also shouldn't be possible to capture something with the same name from a different parent scope.
+            return; // Don't duplicate captures.
         }
 
         ScopeIndex scopeIndex = module->scopeIndex(defScope);
 
         assert(function); // Global scopes shouldn't capture.
-        u32 var = function->addLocalCapture(scopeIndex, index).index;
+        u32 var = function->addLocalCapture(scopeIndex, index, type).index;
         entries.put(name, var);
         inTable.add(name.symbol);
     }

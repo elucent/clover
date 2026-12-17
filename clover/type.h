@@ -78,7 +78,7 @@ namespace clover {
             struct { Kind : KindBits; u32 : 2; u32 isCompactArray : 1; TypeIndex compactElement : CompactArrayTypeBits; u32 compactLength : CompactArrayLengthBits; };
             struct { Kind : KindBits; u32 : 1; RefTraits refTraits : 2; u32 : 24; };
             struct { Kind : KindBits; u32 : 1; u32 isOwn : 1; u32 knownFunction : 1; TypeIndex returnType : 24; };
-            struct { u32 hasClosure : 1; u32 : 7; u32 functionIndex : 24; };
+            struct { u32 : 8; u32 functionIndex : 24; };
             struct { Kind : KindBits; u32 : 3; TypeIndex extElement : 24; };
             struct { Kind : KindBits; u32 : 1; u32 hasSlice : 1; u32 hasPtr : 1; TypeIndex typeBound : 24; };
             struct { Kind : KindBits; u32 markedEqual : 1; u32 hasOwner : 1; u32 hasOwnPtr : 1; TypeIndex : 24; };
@@ -624,9 +624,6 @@ namespace clover {
         inline bool isKnownFunction() const;
         inline u32 knownFunctionIndex() const;
         inline Function* knownFunction() const;
-        inline bool hasClosure() const;
-        inline TypeIndex closureIndex() const;
-        inline Type closure() const;
         inline bool isOwn() const;
         inline bool operator==(FunctionType other) const;
         inline bool contains(TypeIndex type) const;
@@ -645,29 +642,11 @@ namespace clover {
 
     inline Type get(TypeSystem* types, TypeIndex index);
 
-    struct Closure {
-        TypeIndex type;
-
-        inline Closure():
-            type(InvalidType) {}
-
-        inline explicit Closure(Type type):
-            Closure(type.index) {}
-
-        inline explicit Closure(TypeIndex type_in):
-            type(type_in) {}
-
-        inline explicit operator bool() const {
-            return type != InvalidType;
-        }
-    };
-
     struct FunctionBuilder {
         TypeSystem* types;
         Type returnType;
         vec<Field, 8> parameterTypes;
         Function* function;
-        Closure closure;
         bool isOwn = false;
 
         template<typename... Args>
@@ -698,11 +677,6 @@ namespace clover {
             assert(!(traits & Uninit));
             if (traits & Own)
                 isOwn = true;
-        }
-
-        inline void addParameter(const Closure& closure_in) {
-            assert(!closure);
-            closure = closure_in;
         }
 
         inline void addParameter(const TypeIndex& type) {
@@ -1854,14 +1828,7 @@ namespace clover {
             if (builder.function) {
                 TypeWord functionWord;
                 functionWord.functionIndex = sys.internFunction(builder.function);
-                functionWord.hasClosure = !!builder.closure;
                 sys.words.push(functionWord);
-
-                if (builder.closure) {
-                    TypeWord closureWord;
-                    closureWord.typeBound = builder.closure.type;
-                    sys.words.push(closureWord);
-                }
             }
             return index;
         }
@@ -3763,21 +3730,6 @@ namespace clover {
         return types->functions[knownFunctionIndex()];
     }
 
-    inline bool FunctionType::hasClosure() const {
-        if (!isKnownFunction())
-            return false;
-        return nthWord(2 + parameterCount() * 2).hasClosure;
-    }
-
-    inline TypeIndex FunctionType::closureIndex() const {
-        assert(hasClosure());
-        return nthWord(3 + parameterCount() * 2).typeBound;
-    }
-
-    inline Type FunctionType::closure() const {
-        return types->get(closureIndex());
-    }
-
     inline bool FunctionType::isOwn() const {
         return firstWord().isOwn;
     }
@@ -3801,8 +3753,6 @@ namespace clover {
         if (isKnownFunction()) {
             if (knownFunction() != other.knownFunction())
                 return false;
-            // We don't need to consider the closure since a known function
-            // can't both have and not have a closure.
         }
         return true;
     }
@@ -3815,8 +3765,6 @@ namespace clover {
         for (u32 i = 0; i < parameterCount(); i ++)
             if (parameterTypeIndex(i) == var || parameterType(i).contains(var))
                 return true;
-        if (hasClosure() && closure().contains(var))
-            return true;
         return false;
     }
 
@@ -3828,11 +3776,8 @@ namespace clover {
         h = mixHash(h, clover::hash(returnType()));
         for (u32 i = 0; i < parameterCount(); i ++)
             h = mixHash(mixHash(h, clover::hash(parameterType(i))), nthWord(3 + i * 2).name);
-        if (isKnownFunction()) {
-            // We don't need to consider the closure since a known function
-            // can't both have and not have a closure.
+        if (isKnownFunction())
             h = mixHash(h, intHash(knownFunctionIndex()));
-        }
         return h;
     }
 
@@ -3840,8 +3785,6 @@ namespace clover {
         returnType().concretify();
         for (u32 i = 0; i < parameterCount(); i ++)
             parameterType(i).concretify();
-        if (hasClosure())
-            closure().concretify();
         firstWord().isConcrete = true;
     }
 
@@ -3892,12 +3835,6 @@ namespace clover {
                 nonTrivial = true;
             assert(!parameterHasName(i)); // TODO: Handle this gracefully.
             builder.addParameter(Field(types, param));
-        }
-        if (hasClosure()) {
-            Type newClosure = closure().cloneExpand();
-            if (newClosure.index != closureIndex())
-                nonTrivial = true;
-            builder.addParameter(newClosure);
         }
         if (nonTrivial)
             return builder.build(types);

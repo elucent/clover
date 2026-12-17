@@ -279,6 +279,10 @@ namespace clover {
     Type typeOf(AST ast, u32 i) {
         if UNLIKELY(u64(ast.child(i).kind()) < 64 && (1ull << u64(ast.child(i).kind()) & ConstantNodeMask))
             return naturalType(ast.child(i));
+        if (ast.child(i).kind() == ASTKind::ResolvedFunction)
+            return expand(ast.child(i).resolvedFunction()->type());
+        if (ast.child(i).isVariable())
+            return expand(ast.module->type(ast.child(i).varInfo(ast.function()).type));
         return expand(ast.child(i).type(ast.function()));
     }
 
@@ -769,6 +773,7 @@ namespace clover {
         vec<TypeIndex, 16>* lateResolves;
         vec<Function*, 16>* instantiatedFunctions;
         vec<ConstraintIndex, 32>* order;
+        vec<Function*>* closuresToFinalize;
         Constraints* constraints;
         InferenceContext* parent;
         Function* currentInstantiation;
@@ -1056,6 +1061,14 @@ namespace clover {
                 }
                 return type;
             }
+            case ASTKind::Capture: {
+                Type type = types.get(ast.varInfo().type);
+                if (type.isVar() && type.asVar().isEqual()) {
+                    type = expand(type);
+                    ast.varInfo().type = type.index;
+                }
+                return type;
+            }
             case ASTKind::Typename:
             case ASTKind::GlobalTypename:
                 return evaluateType(module, function, ast);
@@ -1325,6 +1338,9 @@ namespace clover {
             case ASTKind::Global:
                 type_assert(!isOverloadedFunction(function, ast));
                 return fromType(types.get(module->globals[ast.variable()].type));
+            case ASTKind::Capture:
+                type_assert(!isOverloadedFunction(function, ast));
+                return fromType(types.get(ast.varInfo(function).type));
             case ASTKind::Int:
                 return makeSigned(module, ast.intConst());
             case ASTKind::Unsigned:
@@ -2118,6 +2134,9 @@ namespace clover {
                     addImplicitReturns(ctx, returnType, ast, ast.child(4), { ast, 4 });
                 }
 
+                if (ast.function()->captures.size())
+                    ctx.closuresToFinalize->push(ast.function());
+
                 return fromType(module->voidType());
             }
 
@@ -2477,7 +2496,7 @@ namespace clover {
 
         newDecl.setChild(0, resolveNode(newScope, newDecl, newDecl.child(0)));
         Type returnType = newDecl.child(0).missing() ? module->varType() : evaluateType(module, newScope->function, newDecl.child(0));
-        return module->funType(returnType, parameterTypes);
+        return module->funType(newFunction, returnType, parameterTypes);
     }
 
     Scope* functionDefiningParent(Scope* defScope, Scope* scope) {
@@ -2707,6 +2726,7 @@ namespace clover {
         instantiationCtx.lateChecks = ctx.lateChecks;
         instantiationCtx.lateResolves = ctx.lateResolves;
         instantiationCtx.instantiatedFunctions = ctx.instantiatedFunctions;
+        instantiationCtx.closuresToFinalize = ctx.closuresToFinalize;
         instantiationCtx.currentInstantiation = newFunction;
         instantiationCtx.parent = &ctx;
 
@@ -3926,6 +3946,9 @@ namespace clover {
                 if (!resolution && ast.kind() == ASTKind::CallMethod) {
                     auto arg = inferredType(ctx, function, ast.child(1));
                     switch (ast.child(1).kind()) {
+                        case ASTKind::Capture:
+                            function->captures[ast.child(1).variable()].byRef = true;
+                            fallthrough;
                         case ASTKind::Local:
                         case ASTKind::Global:
                             ast.setChild(1, module->add(ASTKind::AddressOf, ast.childOrigin(1), ast.scope(), module->ptrType(eliminateRange(arg)), ast.indexedChild(1)));
@@ -3933,10 +3956,14 @@ namespace clover {
                         case ASTKind::GetIndex:
                             ast.child(1).setKind(ASTKind::AddrIndex);
                             ast.child(1).setType(arg = module->ptrType(eliminateRange(arg)));
+                            if (ast.child(1).child(0).kind() == ASTKind::Capture)
+                                function->captures[ast.child(1).child(0).variable()].byRef = true;
                             break;
                         case ASTKind::GetField:
                             ast.child(1).setKind(ASTKind::AddrField);
                             ast.child(1).setType(arg = module->ptrType(eliminateRange(arg)));
+                            if (ast.child(1).child(0).kind() == ASTKind::Capture)
+                                function->captures[ast.child(1).child(0).variable()].byRef = true;
                             break;
                         default: {
                             auto type = eliminateRange(arg);
@@ -5059,7 +5086,7 @@ namespace clover {
         }
     }
 
-    void finalizeInstantiatedFunction(Module* callerModule, Function* function) {
+    void finalizeInstantiatedFunction(InferenceContext& ctx, Module* callerModule, Function* function) {
         assert(function->isInstantiation);
         Module* module = function->generic->module;
         Function* generic = function->generic;
@@ -5129,10 +5156,20 @@ namespace clover {
         function->initialKey.computeHash();
         generic->instantiations->put(function->initialKey, function);
 
+        if (function->captures.size())
+            ctx.closuresToFinalize->push(function);
+
         if (genericDecl.child(1).missing())
             genericDecl.setChild(1, decl);
         else
             genericDecl.setChild(1, module->add(ASTKind::Then, genericDecl.origin(), genericDecl.scope(), module->voidType(), genericDecl.child(1), decl));
+    }
+
+    void finalizeClosureRecord(Module* module, Function* closureFunction) {
+        // for (u32 i = 0; i < closureFunction->captures.size(); i ++) if (closureFunction->captureByRef[i]) {
+        //     auto type = module->type(closureFunction->captureTypes[i]);
+        //     closureFunction->captureTypes[i] = module->ptrType(type).index;
+        // }
     }
 
     NOINLINE Artifact* inferAndCheckTypes(Artifact* artifact) {
@@ -5151,12 +5188,14 @@ namespace clover {
         vec<AST, 16> lateChecks;
         vec<TypeIndex, 16> lateResolves;
         vec<Function*, 16> instantiatedFunctions;
+        vec<Function*> closuresToFinalize;
 
         InferenceContext globalCtx;
         globalCtx.constraints = &constraints;
         globalCtx.lateChecks = &lateChecks;
         globalCtx.lateResolves = &lateResolves;
         globalCtx.instantiatedFunctions = &instantiatedFunctions;
+        globalCtx.closuresToFinalize = &closuresToFinalize;
         globalCtx.currentInstantiation = nullptr;
         globalCtx.parent = nullptr;
 
@@ -5194,13 +5233,16 @@ namespace clover {
         globalCtx.lateResolves->clear();
 
         for (Function* function : *globalCtx.instantiatedFunctions)
-            finalizeInstantiatedFunction(module, function);
+            finalizeInstantiatedFunction(globalCtx, module, function);
 
         if UNLIKELY(config::printInferredTreeAfterEachPass) {
             println("| Module after type checking pass: ");
             println("*----------------------------------");
             module->print(module->compilation), println();
         }
+
+        for (Function* function : *globalCtx.closuresToFinalize)
+            finalizeClosureRecord(module, function);
 
         if UNLIKELY(config::printInferredTree)
             module->print(module->compilation), println();

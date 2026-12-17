@@ -874,10 +874,12 @@ namespace clover {
             case VariableKind::Variable: {
                 if (scope->function && entry.scope->function && entry.scope->function != scope->function) {
                     // Capture this variable.
-                    scope->addCapture(module, ast, entry.scope, entry.index(), ast.symbol());
-                    entry.i = scope->findLocal(ast.symbol()).index;
-                    entry.g = scope->isGlobal();
-                    entry.scope = scope;
+                    scope->addCapture(module, ast, entry.info().type, entry.scope, entry.index(), ast.symbol());
+                    auto index = scope->findLocal(ast.symbol()).index;
+                    for (u32 i = 0; i < scope->function->captures.size(); i ++)
+                        if (scope->function->captures[i].index == index)
+                            return module->add(ASTKind::Capture, Local(i));
+                    unreachable("Should've matched against one of our function's captures.");
                 }
                 if (entry.isGlobal())
                     return module->add(ASTKind::Global, Global(entry.index()));
@@ -987,6 +989,8 @@ namespace clover {
 
                 // Otherwise, we become an address-of.
                 ast.setKind(ast.kind() == ASTKind::GetField ? ASTKind::EnsureAddrField : ASTKind::EnsureAddrFields);
+                if (base.kind() == ASTKind::Capture)
+                    ast.function()->captures[base.variable()].byRef = true;
                 return ast;
             }
             case ASTKind::GetIndex:
@@ -998,6 +1002,8 @@ namespace clover {
                 // along the path have no exception and are always promoted to
                 // address-of operations.
                 ast.setKind(ast.kind() == ASTKind::GetIndex ? ASTKind::EnsureAddrIndex : ASTKind::EnsureAddrIndices);
+                if (ast.child(0).kind() == ASTKind::Capture)
+                    ast.function()->captures[ast.child(0).variable()].byRef = true;
                 return ast;
             }
             default:
@@ -2357,23 +2363,6 @@ namespace clover {
                     resolveChild(module, ctx, refTraits, ast, 4, ExpectValue);
                 }
 
-                vec<TypeIndex> closureTypes;
-                if (!function->isGeneric) for (u32 var : function->captures) {
-                    assert(function->locals[var].kind == VariableKind::Capture);
-
-                    // We build the closure record in order the captured vars
-                    // happened to be discovered. This is pretty arbitrary, but
-                    // it works.
-                    const auto& info = function->locals[var].expand(module);
-                    closureTypes.push(info.type);
-                }
-                Type closureType;
-                if (closureTypes.size() > 0) {
-                    array<i8, 64> buffer;
-                    auto str = prints(buffer, "__closure", module->compilation->numClosures ++);
-                    StructBuilder builder(module->types, module->sym(str));
-                }
-
                 Type funcType = module->funType(function, returnType, argumentTypes);
                 if (function->isGeneric)
                     function->genericType = funcType.index;
@@ -2634,7 +2623,9 @@ namespace clover {
                         break;
                     default:
                         // We should only be doing direct assignment on variables.
-                        if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global)
+                        if (base.kind() == ASTKind::Capture)
+                            ast.function()->captures[base.variable()].byRef = true;
+                        else if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global)
                             error(module, { ast, 0 }, "Can't assign to non-variable term '", snippet(ast, 0), "'.");
                         break;
                 }
@@ -2647,6 +2638,9 @@ namespace clover {
                     case ASTKind::Deref:
                         ast.setChild(0, base.child(0));
                         break;
+                    case ASTKind::Capture:
+                        ast.function()->captures[base.variable()].byRef = true;
+                        fallthrough;
                     case ASTKind::Local:
                     case ASTKind::Global:
                     case ASTKind::GetIndex:
@@ -2696,7 +2690,9 @@ namespace clover {
                 case ASTKind::EnsureAddrFields:
                     break; // Assume these are meant to be here.
                 default:
-                    if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global) {
+                    if (base.kind() == ASTKind::Capture)
+                        ast.function()->captures[base.variable()].byRef = true;
+                    else if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global) {
                         auto type = module->varType();
                         ast.setChild(0, module->add(ASTKind::Bind, ast.childOrigin(0), ast.scope(), type, module->addTempNode(ast.function(), type), ast.indexedChild(0)));
                     }

@@ -154,7 +154,7 @@ namespace clover {
         void addToRoot(VariableKind kind, TypeIndex type, Symbol name);
         void add(VariableKind kind, const AST& decl, Symbol name);
         void add(VariableKind kind, const AST& decl, TypeIndex type, Symbol name);
-        void addCapture(Module* module, const AST& location, Scope* from, u32 index, Symbol name);
+        void addCapture(Module* module, const AST& location, TypeIndex type, Scope* from, u32 index, Symbol name);
         void addConstant(VariableKind kind, const AST& decl, Symbol name);
         void addFunction(VariableKind kind, Function* function);
         void addOverloadedFunction(Overloads* overloads);

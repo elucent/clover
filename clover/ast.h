@@ -1127,6 +1127,12 @@ namespace clover {
         }
     };
 
+    struct Capture {
+        u32 index;
+        TypeIndex type : 24;
+        bool byRef;
+    };
+
     struct Function {
         Compilation* compilation;
         Module* module;
@@ -1134,7 +1140,8 @@ namespace clover {
         NodeIndex decl;
         u32 index, globalIndex;
         TypeIndex typeIndex = InvalidType;
-        Symbol name, mangledName = InvalidSymbol;
+        Symbol name, mangledName = InvalidSymbol, closureVar = InvalidSymbol;
+        u32 localIndex;
         vec<VariableInfo, 8> locals;
         vec<ConstInfo, 8> constants;
         map<ConstOriginKey, u32> importedConstants;
@@ -1159,7 +1166,7 @@ namespace clover {
         vec<ParameterConstraint> lifetimeConstraints;
 
         // Local indices of captured variables, so we don't have to search the whole locals array.
-        vec<u32, 4> captures;
+        vec<Capture, 4> captures;
 
         union {
             map<SignatureKey, Function*>* instantiations = nullptr; // Cache of instantiations of this function.
@@ -1232,7 +1239,7 @@ namespace clover {
             return Local(locals.size() - 1);
         }
 
-        inline Local addLocalCapture(ScopeIndex scope, u32 index) {
+        inline Local addLocalCapture(ScopeIndex scope, u32 index, TypeIndex type) {
             VariableInfo info;
             info.type = InvalidType;
             info.decl = InvalidNode;
@@ -1241,7 +1248,7 @@ namespace clover {
             info.defScope = scope;
             info.index = index;
             locals.push(info);
-            captures.push(locals.size() - 1);
+            captures.push({ locals.size() - 1, type, false });
             return Local(locals.size() - 1);
         }
 
@@ -1735,6 +1742,7 @@ namespace clover {
         inline AST addLeaf(ASTKind kind, const Local& variable) {
             assert(kind == ASTKind::Local
                 || kind == ASTKind::Const
+                || kind == ASTKind::Capture
                 || kind == ASTKind::Typename);
             assert(nodeScopes.size() != 0); // Should only be producing these after scope resolution.
             ASTWord ast;
@@ -2902,6 +2910,7 @@ namespace clover {
         info.functionIndex = module->functionIndex(function);
         info.type = function->typeIndex;
         info.name = function->name;
+        function->localIndex = locals.size();
         locals.push(info);
         return Local(locals.size() - 1);
     }
@@ -3559,9 +3568,13 @@ namespace clover {
             case ASTKind::Literal:
                 return format(io, '`', module->str(ast.symbol()), '`');
             case ASTKind::Local:
-            case ASTKind::Capture:
             case ASTKind::Typename:
                 io = format(io, module->str(ast.varInfo(parent.scope()->function).name));
+                if (shouldPrintType)
+                    io = format(io, typeColor, ":", module->type(ast.varInfo(parent.scope()->function).type), typeReset);
+                return io;
+            case ASTKind::Capture:
+                io = format(io, '^', module->str(ast.varInfo(parent.scope()->function).name), '/', ast.variable());
                 if (shouldPrintType)
                     io = format(io, typeColor, ":", module->type(ast.varInfo(parent.scope()->function).type), typeReset);
                 return io;
