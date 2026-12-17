@@ -195,12 +195,11 @@ TaskList* devfn(PacketList* mpkt):
             device.v1 = NoPacket
             return qpkt(pkt)
         return wait()
-    else:
-        device.v1 = mpkt
-        if tracing:
-            var Packet* pkt: mpkt
-            trace(pkt.a1 as i8)
-        return holdself()
+    device.v1 = mpkt
+    if tracing:
+        var Packet* pkt: mpkt
+        trace(pkt.a1 as i8)
+    return holdself()
 
 void bench():
     println("Bench mark starting")  # Bench mark starting
@@ -234,17 +233,9 @@ void bench():
     schedule()
 
     println("finished") # finished
-    print("qpkt count = ")
-    println(qpktcount)    # qpkt count = 2326410
-    print("holdcount = ")
-    println(holdcount)  # holdcount = 930563
-
-    print("These results are ")
-    if qpktcount == Qpktcountval and holdcount == Holdcountval:
-        println("correct")  # These results are correct
-    else:
-        println("incorrect")
-
+    println("qpkt count = ", qpktcount)    # qpkt count = 2326410
+    println("holdcount = ", holdcount)  # holdcount = 930563
+    println("These results are ", "correct" if qpktcount == Qpktcountval and holdcount == Holdcountval else "incorrect")
     println("end of run")   # end of run
 
 bench()
