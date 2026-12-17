@@ -2289,7 +2289,9 @@ i32 test1():
     var bar: Foo(1, smaller...)
     var evensmaller: (2, 3)
     var baz: Foo(1, evensmaller..., 4)
-    return foo.mystery() + bar.mystery() + baz.mystery()
+    var half: (1, 2), otherhalf: (3, 4)
+    var quux: Foo(half..., otherhalf...)
+    return foo.mystery() + bar.mystery() + baz.mystery() + quux.mystery()
 
 i32 test2():
     var tup: (42,)
@@ -2315,7 +2317,7 @@ i32 test4():
     auto exec = load(instance.artifact);
 
     auto test1 = lookup<i32()>("test1()i32", exec);
-    ASSERT_EQUAL(test1(), 30);
+    ASSERT_EQUAL(test1(), 40);
 
     auto test2 = lookup<i32()>("test2()i32", exec);
     ASSERT_EQUAL(test2(), 42);

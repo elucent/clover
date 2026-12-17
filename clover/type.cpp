@@ -173,4 +173,12 @@ namespace clover {
             }
         }
     }
+
+    Symbol functionName(Function* function) {
+        return function->name;
+    }
+
+    u32 functionIndex(Function* function) {
+        return function->module->functionIndex(function);
+    }
 }

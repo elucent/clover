@@ -66,23 +66,23 @@ namespace clover {
 
     struct VariableInfo {
         enum Scope : u32 {
-            Local, Global, Capture, NumScopes
+            Local, Global, NumScopes
         };
 
         static constexpr const i8* ScopeNames[NumScopes] = {
-            "Local", "Global", "Captured"
+            "Local", "Global"
         };
 
         enum Kind : u32 {
-            Variable, Constant, ConstFunction, Function, OverloadedFunction, Namespace, Type, TypeParameter, Member, GenericFunction, GenericType, Projection, Temp, Forward, ThisAccess, NumKinds
+            Variable, Constant, ConstFunction, Function, OverloadedFunction, Namespace, Type, TypeParameter, Member, GenericFunction, GenericType, Projection, Capture, Temp, Forward, ThisAccess, NumKinds
         };
 
         static constexpr const i8* KindNamesUpper[NumKinds] = {
-            "Variable", "Constant", "Const Function", "Function", "Overloaded Function", "Namespace", "Type", "Type Parameter", "Member", "Generic Function", "Generic Type", "Projection", "Temp", "Forward", "ThisAccess"
+            "Variable", "Constant", "Const Function", "Function", "Overloaded Function", "Namespace", "Type", "Type Parameter", "Member", "Generic Function", "Generic Type", "Projection", "Capture", "Temp", "Forward", "ThisAccess"
         };
 
         static constexpr const i8* KindNamesLower[NumKinds] = {
-            "variable", "constant", "const function", "function", "overloaded function", "namespace", "type", "type parameter", "member", "generic function", "generic type", "projection", "temp", "forward", "this access"
+            "variable", "constant", "const function", "function", "overloaded function", "namespace", "type", "type parameter", "member", "generic function", "generic type", "projection", "capture", "temp", "forward", "this access"
         };
 
         TypeIndex type : Limits::TypesPerCompilationBits;
@@ -97,6 +97,9 @@ namespace clover {
             struct { u32 : 1; u32 overloadsIndex : 31; u32 : 32; };
             struct { u32 : 1; ScopeIndex defScope : 31; u32 index; };
         };
+
+        const VariableInfo& expand(Module* module) const;
+        VariableInfo& expand(Module* module);
     };
 
     using VariableKind = VariableInfo::Kind;
@@ -151,6 +154,7 @@ namespace clover {
         void addToRoot(VariableKind kind, TypeIndex type, Symbol name);
         void add(VariableKind kind, const AST& decl, Symbol name);
         void add(VariableKind kind, const AST& decl, TypeIndex type, Symbol name);
+        void addCapture(Module* module, const AST& location, Scope* from, u32 index, Symbol name);
         void addConstant(VariableKind kind, const AST& decl, Symbol name);
         void addFunction(VariableKind kind, Function* function);
         void addOverloadedFunction(Overloads* overloads);

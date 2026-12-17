@@ -1158,6 +1158,9 @@ namespace clover {
         // Required constraints between the variables in the function's lifetime signature.
         vec<ParameterConstraint> lifetimeConstraints;
 
+        // Local indices of captured variables, so we don't have to search the whole locals array.
+        vec<u32, 4> captures;
+
         union {
             map<SignatureKey, Function*>* instantiations = nullptr; // Cache of instantiations of this function.
             Function* forward;
@@ -1226,6 +1229,19 @@ namespace clover {
             info.defScope = scope;
             info.index = index;
             locals.push(info);
+            return Local(locals.size() - 1);
+        }
+
+        inline Local addLocalCapture(ScopeIndex scope, u32 index) {
+            VariableInfo info;
+            info.type = InvalidType;
+            info.decl = InvalidNode;
+            info.kind = VariableKind::Capture;
+            info.scope = VariableInfo::Local;
+            info.defScope = scope;
+            info.index = index;
+            locals.push(info);
+            captures.push(locals.size() - 1);
             return Local(locals.size() - 1);
         }
 
@@ -1486,10 +1502,6 @@ namespace clover {
         u32 canIntern : 1;
         i32 payload : ASTWord::ConstantBits;
     };
-
-    inline u64 hash(Function* function) {
-        return ::hash(u64(function));
-    }
 
     inline u64 hash(Overloads* overloads) {
         return ::hash(u64(overloads));
@@ -2776,7 +2788,7 @@ namespace clover {
     void Namespace::forEachDefinition(Func&& func) {
         for (Scope* scope : constituentScopes) for (const auto& [k, v] : scope->entries) {
             const auto& info = scope->function ? scope->function->locals[v] : scope->module->globals[v];
-            if (info.kind == VariableInfo::Forward) {
+            if (info.kind == VariableInfo::Forward || info.kind == VariableInfo::Capture) {
                 Scope* realScope = scope->module->scopes[info.defScope];
                 const auto& actualInfo = realScope->function ? realScope->function->locals[info.index] : realScope->module->globals[info.index];
                 func(realScope->module, realScope->function, realScope, actualInfo, info.index);
@@ -3224,7 +3236,7 @@ namespace clover {
     inline const VariableInfo& AST::varInfo() const {
         assert(!isLocal());
         const auto& info = module->globals[variable()];
-        if (info.kind == VariableKind::Forward) {
+        if (info.kind == VariableKind::Forward || info.kind == VariableKind::Capture) {
             const Scope* scope = module->scopes[info.defScope];
             return scope->isGlobal() ? module->globals[info.index] : scope->function->locals[info.index];
         }
@@ -3234,7 +3246,7 @@ namespace clover {
     inline VariableInfo& AST::varInfo() {
         assert(!isLocal());
         auto& info = module->globals[variable()];
-        if (info.kind == VariableKind::Forward) {
+        if (info.kind == VariableKind::Forward || info.kind == VariableKind::Capture) {
             Scope* scope = module->scopes[info.defScope];
             return scope->isGlobal() ? module->globals[info.index] : scope->function->locals[info.index];
         }
@@ -3245,7 +3257,7 @@ namespace clover {
         if (isGlobal())
             return this->varInfo();
         const auto& info = function->locals[variable()];
-        if (info.kind == VariableKind::Forward) {
+        if (info.kind == VariableKind::Forward || info.kind == VariableKind::Capture) {
             Scope* scope = module->scopes[info.defScope];
             return scope->isGlobal() ? module->globals[info.index] : scope->function->locals[info.index];
         }
@@ -3256,7 +3268,7 @@ namespace clover {
         if (isGlobal())
             return this->varInfo();
         auto& info = function->locals[variable()];
-        if (info.kind == VariableKind::Forward) {
+        if (info.kind == VariableKind::Forward || info.kind == VariableKind::Capture) {
             Scope* scope = module->scopes[info.defScope];
             return scope->isGlobal() ? module->globals[info.index] : scope->function->locals[info.index];
         }
@@ -3419,12 +3431,12 @@ namespace clover {
     }
 
     inline const VariableInfo& VariableHandle::info() const {
-        assert(kind() != VariableKind::Forward);
+        assert(kind() != VariableKind::Forward && kind() != VariableKind::Capture);
         return isGlobal() ? scope->module->globals[i] : scope->function->locals[i];
     }
 
     inline VariableHandle VariableHandle::expand() const {
-        if (kind() == VariableKind::Forward) {
+        if (kind() == VariableKind::Forward || kind() == VariableKind::Capture) {
             const auto& info = isGlobal() ? scope->module->globals[i] : scope->function->locals[i];
             Scope* originalScope = isGlobal() ? scope->module->scopes[info.defScope] : scope->function->module->scopes[info.defScope];
             return VariableHandle(originalScope, info.index);

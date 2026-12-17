@@ -871,11 +871,19 @@ namespace clover {
                     return module->add(ASTKind::GlobalTypename, Global(entry.index()));
                 else
                     return module->add(ASTKind::Typename, Local(entry.index()));
-            case VariableKind::Variable:
+            case VariableKind::Variable: {
+                if (scope->function && entry.scope->function && entry.scope->function != scope->function) {
+                    // Capture this variable.
+                    scope->addCapture(module, ast, entry.scope, entry.index(), ast.symbol());
+                    entry.i = scope->findLocal(ast.symbol()).index;
+                    entry.g = scope->isGlobal();
+                    entry.scope = scope;
+                }
                 if (entry.isGlobal())
                     return module->add(ASTKind::Global, Global(entry.index()));
                 else
                     return module->add(ASTKind::Local, Local(entry.index()));
+            }
             case VariableKind::Member:
                 // Members don't need to be resolved, and actively shouldn't
                 // be, since this complicates AST cloning during generic type
@@ -2338,13 +2346,6 @@ namespace clover {
 
                 auto entry = module->lookup(scope, function->name);
                 assert(entry);
-                Type funcType = module->funType(returnType, argumentTypes);
-                if (function->isGeneric)
-                    function->genericType = funcType.index;
-
-                entry.setType(funcType);
-                ast.setType(funcType);
-                function->typeIndex = funcType.index;
 
                 if (!function->isGeneric) {
                     ast.setChild(1, module->add(ASTKind::ResolvedFunction, function));
@@ -2355,6 +2356,31 @@ namespace clover {
                     computeScopes(module, ast.scope(), ast.child(4));
                     resolveChild(module, ctx, refTraits, ast, 4, ExpectValue);
                 }
+
+                vec<TypeIndex> closureTypes;
+                if (!function->isGeneric) for (u32 var : function->captures) {
+                    assert(function->locals[var].kind == VariableKind::Capture);
+
+                    // We build the closure record in order the captured vars
+                    // happened to be discovered. This is pretty arbitrary, but
+                    // it works.
+                    const auto& info = function->locals[var].expand(module);
+                    closureTypes.push(info.type);
+                }
+                Type closureType;
+                if (closureTypes.size() > 0) {
+                    array<i8, 64> buffer;
+                    auto str = prints(buffer, "__closure", module->compilation->numClosures ++);
+                    StructBuilder builder(module->types, module->sym(str));
+                }
+
+                Type funcType = module->funType(function, returnType, argumentTypes);
+                if (function->isGeneric)
+                    function->genericType = funcType.index;
+
+                entry.setType(funcType);
+                ast.setType(funcType);
+                function->typeIndex = funcType.index;
 
                 return ast;
             }

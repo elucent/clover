@@ -77,6 +77,8 @@ namespace clover {
             struct { Kind kind : KindBits; u32 isConcrete : 1; u32 : 2; u32 isSigned : 1; u32 isFloat : 1; u32 bitCount : 8; u32 pad : 14; };
             struct { Kind : KindBits; u32 : 2; u32 isCompactArray : 1; TypeIndex compactElement : CompactArrayTypeBits; u32 compactLength : CompactArrayLengthBits; };
             struct { Kind : KindBits; u32 : 1; RefTraits refTraits : 2; u32 : 24; };
+            struct { Kind : KindBits; u32 : 1; u32 isOwn : 1; u32 knownFunction : 1; TypeIndex returnType : 24; };
+            struct { u32 hasClosure : 1; u32 : 7; u32 functionIndex : 24; };
             struct { Kind : KindBits; u32 : 3; TypeIndex extElement : 24; };
             struct { Kind : KindBits; u32 : 1; u32 hasSlice : 1; u32 hasPtr : 1; TypeIndex typeBound : 24; };
             struct { Kind : KindBits; u32 markedEqual : 1; u32 hasOwner : 1; u32 hasOwnPtr : 1; TypeIndex : 24; };
@@ -608,6 +610,8 @@ namespace clover {
     template<>
     struct BuilderTypeStruct<TypeKind::Tuple> { using Type = TupleBuilder; };
 
+    struct Function;
+
     struct FunctionType : public Type {
         inline u32 parameterCount() const;
         inline TypeIndex returnTypeIndex() const;
@@ -617,6 +621,13 @@ namespace clover {
         inline Type parameterType(u32 i) const;
         inline bool parameterHasName(u32 i) const;
         inline Symbol parameterName(u32 i) const;
+        inline bool isKnownFunction() const;
+        inline u32 knownFunctionIndex() const;
+        inline Function* knownFunction() const;
+        inline bool hasClosure() const;
+        inline TypeIndex closureIndex() const;
+        inline Type closure() const;
+        inline bool isOwn() const;
         inline bool operator==(FunctionType other) const;
         inline bool contains(TypeIndex type) const;
         inline u64 hash() const;
@@ -634,21 +645,64 @@ namespace clover {
 
     inline Type get(TypeSystem* types, TypeIndex index);
 
+    struct Closure {
+        TypeIndex type;
+
+        inline Closure():
+            type(InvalidType) {}
+
+        inline explicit Closure(Type type):
+            Closure(type.index) {}
+
+        inline explicit Closure(TypeIndex type_in):
+            type(type_in) {}
+
+        inline explicit operator bool() const {
+            return type != InvalidType;
+        }
+    };
+
     struct FunctionBuilder {
         TypeSystem* types;
         Type returnType;
         vec<Field, 8> parameterTypes;
+        Function* function;
+        Closure closure;
+        bool isOwn = false;
 
         template<typename... Args>
         inline FunctionBuilder(TypeSystem* types_in, TypeIndex returnType_in, const Args&... args):
-            types(types_in), returnType(get(types_in, returnType_in)) {
+            types(types_in), returnType(get(types_in, returnType_in)), function(nullptr) {
             addParameters(args...);
         }
 
         template<typename... Args>
         inline FunctionBuilder(TypeSystem* types_in, Type returnType_in, const Args&... args):
-            types(types_in), returnType(returnType_in) {
+            types(types_in), returnType(returnType_in), function(nullptr) {
             addParameters(args...);
+        }
+
+        template<typename... Args>
+        inline FunctionBuilder(TypeSystem* types_in, Function* function_in, TypeIndex returnType_in, const Args&... args):
+            types(types_in), returnType(get(types_in, returnType_in)), function(function_in) {
+            addParameters(args...);
+        }
+
+        template<typename... Args>
+        inline FunctionBuilder(TypeSystem* types_in, Function* function_in, Type returnType_in, const Args&... args):
+            types(types_in), returnType(returnType_in), function(function_in) {
+            addParameters(args...);
+        }
+
+        inline void addParameter(RefTraits traits) {
+            assert(!(traits & Uninit));
+            if (traits & Own)
+                isOwn = true;
+        }
+
+        inline void addParameter(const Closure& closure_in) {
+            assert(!closure);
+            closure = closure_in;
         }
 
         inline void addParameter(const TypeIndex& type) {
@@ -661,6 +715,14 @@ namespace clover {
 
         inline void addParameter(const Field& field) {
             parameterTypes.push(field);
+        }
+
+        inline void setUnowned() {
+            isOwn = false;
+        }
+
+        inline void setOwned() {
+            isOwn = true;
         }
 
         template<typename T, u32 N, typename... Args>
@@ -996,6 +1058,10 @@ namespace clover {
         return ::hash(u64(module));
     }
 
+    inline u64 hash(Function* function) {
+        return ::hash(u64(function));
+    }
+
     struct VarType : public Type {
         // These methods let us query the upper and lower bounds of a type
         // variable. They should be equal if the variable is marked equal
@@ -1320,6 +1386,8 @@ namespace clover {
         ::map<GenericType*, u32> genericTypeMap;
         vec<Module*> modules;
         ::map<Module*, u32> moduleMap;
+        vec<Function*> functions;
+        ::map<Function*, u32> functionMap;
 
         TypeIndex signedTypeCache[66];
         TypeIndex unsignedTypeCache[66];
@@ -1523,6 +1591,15 @@ namespace clover {
 
         inline RangeType range(const Type& bottom, const Type& top) {
             return encode<TypeKind::Range>(bottom, top);
+        }
+
+        inline u32 internFunction(Function* function) {
+            auto it = functionMap.find(function);
+            if (it != functionMap.end())
+                return it->value;
+            functionMap.put(function, functions.size());
+            functions.push(function);
+            return functions.size() - 1;
         }
 
         inline u32 internModule(Module* module) {
@@ -1745,16 +1822,26 @@ namespace clover {
         template<>
         inline u32 encode<TypeKind::Function>(TypeSystem& sys, const FunctionBuilder& builder) {
             u32 index = sys.words.size();
+
+            // The prefix specifies if this function type is precisely a known
+            // function, along with the parameter count. If the function type
+            // is exact, then the parameters will be followed by one or two
+            // words encoding that function, and that function's closure record
+            // if present.
+
             TypeWord word;
             word.bits = 0;
             word.kind = TypeKind::Function;
             word.isConcrete = builder.returnType.isConcrete();
+            word.isOwn = builder.isOwn;
+            word.knownFunction = !!builder.function;
             if (word.isConcrete) for (const Field& f : builder.parameterTypes) if (!sys.get(f.index).isConcrete()) {
                 word.isConcrete = false;
                 break;
             }
             word.fieldCount = builder.parameterTypes.size();
             sys.words.push(word);
+
             TypeWord returnType;
             returnType.bits = 0;
             returnType.fieldType = builder.returnType.index;
@@ -1762,6 +1849,19 @@ namespace clover {
             for (const Field& f : builder.parameterTypes) {
                 sys.words.push({ .hasName = f.hasName, .isBitField = f.isBitField, .bitFieldSize = f.bitFieldSize, .fieldType = f.index });
                 sys.words.push({ .name = f.hasName ? f.name.symbol : InvalidSymbol });
+            }
+
+            if (builder.function) {
+                TypeWord functionWord;
+                functionWord.functionIndex = sys.internFunction(builder.function);
+                functionWord.hasClosure = !!builder.closure;
+                sys.words.push(functionWord);
+
+                if (builder.closure) {
+                    TypeWord closureWord;
+                    closureWord.typeBound = builder.closure.type;
+                    sys.words.push(closureWord);
+                }
             }
             return index;
         }
@@ -2978,6 +3078,25 @@ namespace clover {
             }
         }
 
+        if (ak == TypeKind::Function && bk == TypeKind::Function) {
+            auto afun = a.asFunc(), bfun = b.asFunc();
+            // Two known functions with the same signature can both upcast to
+            // a non-known function with that signature.
+            if (afun.parameterCount() != bfun.parameterCount())
+                return types->invalidType();
+            if (afun.returnType() != bfun.returnType())
+                return types->invalidType();
+            for (u32 i = 0; i < afun.parameterCount(); i ++)
+                if (afun.parameterType(i) != bfun.parameterType(i))
+                    return types->invalidType();
+            FunctionBuilder func(types, afun.returnType());
+            for (u32 i = 0; i < afun.parameterCount(); i ++)
+                func.addParameter(afun.parameterType(i));
+            if (afun.isOwn() && bfun.isOwn())
+                func.setOwned();
+            return types->encode<TypeKind::Function>(func);
+        }
+
         if (isCase(a) && isCase(b)) {
             if (TypeOrGenericOrigin result = caseLCA(a, b))
                 return unifyTypesOrOrigins(result, a, b, constraints, mode | flags);
@@ -3632,7 +3751,42 @@ namespace clover {
         return nthWord(3 + i * 2).name;
     }
 
+    inline bool FunctionType::isKnownFunction() const {
+        return nthWord(0).knownFunction;
+    }
+
+    inline u32 FunctionType::knownFunctionIndex() const {
+        return nthWord(2 + parameterCount() * 2).functionIndex;
+    }
+
+    inline Function* FunctionType::knownFunction() const {
+        return types->functions[knownFunctionIndex()];
+    }
+
+    inline bool FunctionType::hasClosure() const {
+        if (!isKnownFunction())
+            return false;
+        return nthWord(2 + parameterCount() * 2).hasClosure;
+    }
+
+    inline TypeIndex FunctionType::closureIndex() const {
+        assert(hasClosure());
+        return nthWord(3 + parameterCount() * 2).typeBound;
+    }
+
+    inline Type FunctionType::closure() const {
+        return types->get(closureIndex());
+    }
+
+    inline bool FunctionType::isOwn() const {
+        return firstWord().isOwn;
+    }
+
     inline bool FunctionType::operator==(FunctionType other) const {
+        if (isKnownFunction() != other.isKnownFunction())
+            return false;
+        if (isOwn() != other.isOwn())
+            return false;
         if (parameterCount() != other.parameterCount())
             return false;
         if (returnType() != other.returnType())
@@ -3643,6 +3797,12 @@ namespace clover {
             auto ourFirst = nthWord(2 + i * 2), theirFirst = other.nthWord(2 + i * 2);
             if (ourFirst.hasName && nthWord(3 + i * 2).name != other.nthWord(3 + i * 2).name)
                 return false;
+        }
+        if (isKnownFunction()) {
+            if (knownFunction() != other.knownFunction())
+                return false;
+            // We don't need to consider the closure since a known function
+            // can't both have and not have a closure.
         }
         return true;
     }
@@ -3655,15 +3815,24 @@ namespace clover {
         for (u32 i = 0; i < parameterCount(); i ++)
             if (parameterTypeIndex(i) == var || parameterType(i).contains(var))
                 return true;
+        if (hasClosure() && closure().contains(var))
+            return true;
         return false;
     }
 
     inline u64 FunctionType::hash() const {
         u64 h = kindHash();
+        h = mixHash(h, intHash(isOwn()));
+        h = mixHash(h, intHash(isKnownFunction()));
         h = mixHash(h, intHash(parameterCount()));
         h = mixHash(h, clover::hash(returnType()));
         for (u32 i = 0; i < parameterCount(); i ++)
             h = mixHash(mixHash(h, clover::hash(parameterType(i))), nthWord(3 + i * 2).name);
+        if (isKnownFunction()) {
+            // We don't need to consider the closure since a known function
+            // can't both have and not have a closure.
+            h = mixHash(h, intHash(knownFunctionIndex()));
+        }
         return h;
     }
 
@@ -3671,38 +3840,51 @@ namespace clover {
         returnType().concretify();
         for (u32 i = 0; i < parameterCount(); i ++)
             parameterType(i).concretify();
+        if (hasClosure())
+            closure().concretify();
         firstWord().isConcrete = true;
     }
 
     inline UnifyResult FunctionType::unifyOnto(Type other, Constraints* constraints, UnifyMode mode) {
+        if (!other.isFunc())
+            return UnifyFailure;
         UnifyResult result = UnifySuccess;
-        if (other.isFunc()) {
-            const auto& fun = other.asFunc();
-            if (fun.parameterCount() != parameterCount())
-                return UnifyFailure;
 
-            // Function types are invariant in return type and parameters when
-            // it comes to function/function subtyping, since Clover does not
-            // have (or more accurately does not want to use) a uniform value
-            // representation.
+        const auto& fun = other.asFunc();
+        if (fun.parameterCount() != parameterCount())
+            return UnifyFailure;
 
-            if (!returnType().unifyOnto(fun.returnType(), constraints, mode)
-                || !fun.returnType().unifyOnto(returnType(), constraints, mode))
-                return UnifyFailure;
-            for (u32 i = 0; i < parameterCount(); i ++) {
-                result &= parameterType(i).unifyOnto(fun.parameterType(i), constraints, mode);
-                result &= fun.parameterType(i).unifyOnto(parameterType(i), constraints, mode);
-                if (!result)
-                    return result;
-            }
-            return result;
+        // Known function types can only upcast to non-known function types.
+        if (fun.isKnownFunction() && (!isKnownFunction() || knownFunction() != fun.knownFunction()))
+            return UnifyFailure;
+
+        // Matching ownership is fine, and own functions can upcast to non-own
+        // ones, but a non-own function can't gain ownership.
+        if (fun.isOwn() && !isOwn())
+            return UnifyFailure;
+
+        // Function types are invariant in return type and parameters when
+        // it comes to function/function subtyping, since Clover does not
+        // have (or more accurately does not want to use) a uniform value
+        // representation.
+
+        if (!returnType().unifyOnto(fun.returnType(), constraints, mode)
+            || !fun.returnType().unifyOnto(returnType(), constraints, mode))
+            return UnifyFailure;
+        for (u32 i = 0; i < parameterCount(); i ++) {
+            result &= parameterType(i).unifyOnto(fun.parameterType(i), constraints, mode);
+            result &= fun.parameterType(i).unifyOnto(parameterType(i), constraints, mode);
+            if (!result)
+                return result;
         }
-        return UnifyFailure;
+        return result;
     }
 
     inline Type FunctionType::cloneExpand() {
         Type ret = returnType().cloneExpand();
-        FunctionBuilder builder(types, ret);
+        FunctionBuilder builder = isKnownFunction() ? FunctionBuilder(types, knownFunction(), ret) : FunctionBuilder(types, ret);
+        if (isOwn())
+            builder.setOwned();
         bool nonTrivial = ret.index != returnTypeIndex();
         for (u32 i = 0; i < parameterCount(); i ++) {
             Type param = parameterType(i).cloneExpand();
@@ -3710,6 +3892,12 @@ namespace clover {
                 nonTrivial = true;
             assert(!parameterHasName(i)); // TODO: Handle this gracefully.
             builder.addParameter(Field(types, param));
+        }
+        if (hasClosure()) {
+            Type newClosure = closure().cloneExpand();
+            if (newClosure.index != closureIndex())
+                nonTrivial = true;
+            builder.addParameter(newClosure);
         }
         if (nonTrivial)
             return builder.build(types);
@@ -4696,6 +4884,9 @@ namespace clover {
         return format(io, ')');
     }
 
+    Symbol functionName(Function* function);
+    u32 functionIndex(Function* function);
+
     template<typename IO, typename Format = Formatter<IO>>
     inline IO format_impl(IO io, const FunctionType& type) {
         io = format(io, type.returnType(), '(');
@@ -4708,7 +4899,10 @@ namespace clover {
             if (type.parameterHasName(i))
                 io = format(io, ' ', type.types->symbols->get(type.parameterName(i).symbol));
         }
-        return format(io, ')');
+        io = format(io, ')');
+        if (type.isKnownFunction())
+            io = format(io, '@', type.types->compilation->str(functionName(type.knownFunction())), '/', functionIndex(type.knownFunction()));
+        return io;
     }
 
     template<typename IO, typename Format = Formatter<IO>>

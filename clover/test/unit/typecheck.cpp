@@ -145,6 +145,22 @@ str = str[1:2]
     ASSERT(expand(expand(str.type()).asSlice().elementType()) == I8);
 }
 
+TEST(typecheck_function_supertype) {
+    auto instance = TYPECHECK(R"(
+i32 foo(i32 x): x + 1
+i32 bar(i32 x): x * 2
+
+var func: foo
+if true:
+    func = bar
+)");
+    Module* module = instance.as<Module>();
+    auto topLevel = module->getTopLevel();
+
+    AST func = topLevel.child(2);
+    ASSERT_TYPE_EQUAL(func.type(), module->funType(I32, I32));
+}
+
 TEST(typecheck_inferred_vardecl) {
     auto instance = TYPECHECK(R"(
 var x: 1
@@ -310,7 +326,7 @@ void foo():
     var x: 1
     x + 1
 foo
-)", funType(module->voidType()));
+)", funType(module->getTopLevel().child(0).function(), module->voidType()));
 }
 
 TEST(typecheck_implicit_return) {
@@ -318,12 +334,12 @@ TEST(typecheck_implicit_return) {
 i32 foo(i32 x):
     x + 1
 foo
-)", funType(module->i32Type(), module->i32Type()));
+)", funType(module->getTopLevel().child(0).function(), module->i32Type(), module->i32Type()));
     ASSERT_HAS_TYPE(R"(
 i64 foo():
     42
 foo
-)", funType(module->i64Type()));
+)", funType(module->getTopLevel().child(0).function(), module->i64Type()));
 }
 
 TEST(typecheck_implicit_return_sequence) {
@@ -336,7 +352,7 @@ i32 foo(i32 x):
         y = y + 1
     y + z + w
 foo
-)", funType(module->i32Type(), module->i32Type()));
+)", funType(module->getTopLevel().child(0).function(), module->i32Type(), module->i32Type()));
 }
 
 TEST(typecheck_implicit_return_if_else) {
@@ -347,12 +363,12 @@ f32 foo(i32 x):
     else:
         x * 0.5
 foo
-)", funType(module->f32Type(), module->i32Type()));
+)", funType(module->getTopLevel().child(0).function(), module->f32Type(), module->i32Type()));
     ASSERT_HAS_TYPE(R"(
 f32 foo(i32 x):
     x + 1 if x < 10 else x * 0.5
 foo
-)", funType(module->f32Type(), module->i32Type()));
+)", funType(module->getTopLevel().child(0).function(), module->f32Type(), module->i32Type()));
 }
 
 TEST(typecheck_get_field_struct) {
@@ -431,7 +447,7 @@ id(y)
     auto module = instance.artifact->as<Module>();
     auto topLevel = module->getTopLevel();
 
-    ASSERT_TYPE_EQUAL(topLevel.child(0).type(), module->funType(I32, I32));
+    ASSERT_TYPE_EQUAL(topLevel.child(0).type(), module->funType(module->getTopLevel().child(0).function(), I32, I32));
     ASSERT_TYPE_EQUAL(topLevel.child(1).type(), I64);
     ASSERT_TYPE_EQUAL(topLevel.child(2).type(), I32);
     ASSERT_TYPE_EQUAL(topLevel.child(3).type(), I32);

@@ -910,18 +910,18 @@ i32 Foo*.getY(): this.y
     auto topLevel = module->getTopLevel();
     auto Foo = topLevel.child(0).type();
     auto getX1 = topLevel.child(1);
-    ASSERT(getX1.type() == module->funType(I32, Foo));
+    ASSERT(getX1.type() == module->funType(getX1.function(), I32, Foo));
     ASSERT(getX1.child(2).arity() == 1);
     ASSERT(getX1.child(4).kind() == ASTKind::GetField);
     auto getX2 = topLevel.child(2);
-    ASSERT(getX2.type() == module->funType(I32, module->ptrType(Foo)));
+    ASSERT(getX2.type() == module->funType(getX2.function(), I32, module->ptrType(Foo)));
     ASSERT(getX2.child(2).arity() == 1);
     ASSERT(getX2.child(4).kind() == ASTKind::GetField);
     auto getY1 = topLevel.child(3);
-    ASSERT(getY1.type() == module->funType(I32, Foo));
+    ASSERT(getY1.type() == module->funType(getY1.function(), I32, Foo));
     ASSERT(getY1.child(2).arity() == 1);
     auto getY2 = topLevel.child(4);
-    ASSERT(getY2.type() == module->funType(I32, module->ptrType(Foo)));
+    ASSERT(getY2.type() == module->funType(getY2.function(), I32, module->ptrType(Foo)));
     ASSERT(getY2.child(2).arity() == 1);
 }
 

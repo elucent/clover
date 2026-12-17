@@ -238,7 +238,7 @@ namespace clover {
         u32 optimizationLevel = 0;
         u32 topLevels = 0;
         u32 staticDataEntries = 0;
-        u32 numFunctions = 0, numScopes = 0;
+        u32 numFunctions = 0, numScopes = 0, numClosures = 0;
         vec<Artifact*> topologicalOrder;
         vec<Directory*> searchDirectories;
         map<Symbol, NamespaceTree*> topLevelNamespaces;

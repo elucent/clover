@@ -7,6 +7,18 @@
 #include "util/config.h"
 
 namespace clover {
+    const VariableInfo& VariableInfo::expand(Module* module) const {
+        if (kind == VariableKind::Forward || kind == VariableInfo::Capture)
+            return module->scopes[defScope]->function ? module->scopes[defScope]->function->locals[index] : module->scopes[defScope]->module->globals[index];
+        return *this;
+    }
+
+    VariableInfo& VariableInfo::expand(Module* module) {
+        if (kind == VariableKind::Forward || kind == VariableInfo::Capture)
+            return module->scopes[defScope]->function ? module->scopes[defScope]->function->locals[index] : module->scopes[defScope]->module->globals[index];
+        return *this;
+    }
+
     Scope::Scope(Kind kind_in, Module* module_in, Function* function_in, Scope* parent_in, NodeIndex owner_in, ScopeIndex index_in):
         module(module_in), parent(parent_in), function(function_in), owner(owner_in), index(index_in), kind(kind_in) {
         globalIndex = module->compilation->numScopes ++;
@@ -217,9 +229,11 @@ namespace clover {
         if (entries.find(name) != entries.end()) {
             auto prev = entries.find(name)->value;
             const auto& varInfo = function ? function->locals[prev] : module->globals[prev];
-            if (varInfo.kind != VariableKind::Forward || module->scopes[varInfo.defScope] != defScope || varInfo.index != index)
-                error(module, ast, "Duplicate definition of symbol '", module->str(name), "'.")
-                    .note(module, module->node(varInfo.decl), "Previous definition was here.");
+            if (varInfo.kind != VariableKind::Forward || module->scopes[varInfo.defScope] != defScope || varInfo.index != index) {
+                auto& err = error(module, ast, "Duplicate definition of symbol '", module->str(name), "'.");
+                if (varInfo.kind != VariableKind::Forward)
+                    err.note(module, module->node(varInfo.decl), "Previous definition was here.");
+            }
             // Even if we didn't error, it's redundant anyway, so we exit.
             return;
         }
@@ -231,6 +245,22 @@ namespace clover {
             var = function->addLocalIndirect(scopeIndex, index).index;
         else
             var = module->addGlobalIndirect(scopeIndex, index).index;
+        entries.put(name, var);
+        inTable.add(name.symbol);
+    }
+
+    void Scope::addCapture(Module* module, const AST& ast, Scope* defScope, u32 index, Symbol name) {
+        if (entries.find(name) != entries.end()) {
+            auto prev = entries.find(name)->value;
+            const auto& varInfo = function ? function->locals[prev] : module->globals[prev];
+            assert(varInfo.kind == VariableKind::Capture); // Shouldn't be possible to capture something we have a local def for anyway.
+            assert(module->scopes[varInfo.defScope] == defScope && index == varInfo.index); // Also shouldn't be possible to capture something with the same name from a different parent scope.
+        }
+
+        ScopeIndex scopeIndex = module->scopeIndex(defScope);
+
+        assert(function); // Global scopes shouldn't capture.
+        u32 var = function->addLocalCapture(scopeIndex, index).index;
         entries.put(name, var);
         inTable.add(name.symbol);
     }
