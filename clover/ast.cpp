@@ -49,32 +49,34 @@ namespace clover {
         switch (ast.kind()) {
             case ASTKind::Local:
             case ASTKind::Global:
+            case ASTKind::Capture:
             case ASTKind::Typename:
             case ASTKind::GlobalTypename:
-                return mixHash(kh, intHash(ast.variable()));
+                return mixHash(intHash(kh), intHash(ast.variable()));
             case ASTKind::Const:
             case ASTKind::GlobalConst:
-                return mixHash(kh, intHash(ast.constId()));
+                return mixHash(intHash(kh), intHash(ast.constId()));
             case ASTKind::Field:
-                return mixHash(kh, intHash(ast.fieldId()));
+                return mixHash(intHash(kh), intHash(ast.fieldId()));
             case ASTKind::Int:
-                return mixHash(kh, intHash(ast.intConst()));
+                return mixHash(intHash(kh), intHash(ast.intConst()));
             case ASTKind::Unsigned:
-                return mixHash(kh, intHash(ast.uintConst()));
+                return mixHash(intHash(kh), intHash(ast.uintConst()));
             case ASTKind::Float:
-                return mixHash(kh, intHash(bitcast<u64>(ast.floatConst())));
+                return mixHash(intHash(kh), intHash(bitcast<u64>(ast.floatConst())));
             case ASTKind::Ident:
             case ASTKind::Literal:
-                return mixHash(kh, ::hash(ast.module->str(ast.symbol())));
+                return mixHash(intHash(kh), ::hash(ast.module->str(ast.symbol())));
             case ASTKind::String:
-                return mixHash(kh, ::hash(ast.module->str(ast.stringConst())));
+                return mixHash(intHash(kh), ::hash(ast.module->str(ast.stringConst())));
             case ASTKind::Bool:
-                return mixHash(kh, intHash(!!ast.boolConst()));
+                return mixHash(intHash(kh), intHash(!!ast.boolConst()));
             case ASTKind::Char:
-                return mixHash(kh, intHash(ast.charConst()));
+                return mixHash(intHash(kh), intHash(ast.charConst()));
+            case ASTKind::ResolvedFunction:
+                return mixHash(intHash(kh), intHash(ast.resolvedFunction()->globalIndex));
             case ASTKind::Uninit:
             case ASTKind::ResolvedNamespace:
-            case ASTKind::ResolvedFunction:
             case ASTKind::ResolvedOverloads:
             case ASTKind::ResolvedGenericType:
             case ASTKind::Error:

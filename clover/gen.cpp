@@ -47,6 +47,7 @@ namespace clover {
             JasmineFunction output;
             JasmineBlock block;
             JasmineOperand closure;
+            JasmineType closureType;
             u32 firstLocal;
         };
         vec<FunctionState> callStack;
@@ -305,7 +306,7 @@ namespace clover {
         void enter(Function* function, JasmineFunction output) {
             if (callStack.size())
                 callStack.back().block = jasmine_current_block(builder);
-            callStack.push({ function, output, JASMINE_INVALID_BLOCK, JASMINE_INVALID_OPERAND, locals.size() });
+            callStack.push({ function, output, JASMINE_INVALID_BLOCK, JASMINE_INVALID_OPERAND, JASMINE_INVALID_TYPE, locals.size() });
             locals.expandBy(function ? function->locals.size() : module->globals.size(), JASMINE_INVALID_OPERAND);
             jasmine_builder_set_function(builder, output);
         }
@@ -324,9 +325,16 @@ namespace clover {
             isUnreachable = false;
         }
 
-        void setClosure(JasmineOperand operand) {
+        void setClosure(JasmineOperand operand, JasmineType type) {
             assert(callStack.size());
             callStack.back().closure = operand;
+            callStack.back().closureType = type;
+        }
+
+        JasmineType closureType() {
+            assert(callStack.size());
+            assert(callStack.back().closure.bits != JASMINE_INVALID_OPERAND.bits);
+            return callStack.back().closureType;
         }
 
         JasmineOperand closure() {
@@ -592,7 +600,12 @@ namespace clover {
                         if (i > 0) target = format(target, ",");
                         target = mangleType(target, type.asFunc().parameterType(i));
                     }
-                    return format(target, ")");
+                    if (type.asFunc().isKnownFunction())
+                        target = format(target, ",@", type.types->compilation->str(mangledName(type.asFunc().knownFunction()->module, type.asFunc().knownFunction())));
+                    target = format(target, ")");
+                    if (type.asFunc().isOwn())
+                        target = format(target, "own");
+                    return target;
                 case TypeKind::Struct: {
                     if (type.asStruct().isCase()) {
                         target = mangleType(target, type.asStruct().parentType());
@@ -655,7 +668,7 @@ namespace clover {
                         target = format(target, scope->module->str(scope->module->name));
                         break;
                     case ScopeKind::Function:
-                        if (!scope->function->isInstantiation)
+                        if (!scope->function->isInstantiation && scope->function->name != InvalidSymbol)
                             target = format(target, scope->module->str(scope->function->name));
                         else
                             target = format(target, scope->globalIndex);
@@ -676,8 +689,6 @@ namespace clover {
                 return function->mangledName;
 
             assert(!function->intrinsic);
-
-            auto name = module->str(function->name);
             i8 buffer[1024];
             slice<i8> target = { buffer, 1024 };
 
@@ -698,7 +709,10 @@ namespace clover {
                 scope = scope->parent;
             }
 
-            target = format(target, name);
+            if (function->name == InvalidSymbol)
+                target = format(target, "<fun", function->globalIndex, '>');
+            else
+                target = format(target, module->str(function->name));
 
             if (!module->noMangling && !function->noMangling) {
                 // Parameters first.
@@ -735,19 +749,7 @@ namespace clover {
                 }
             }
             function->mangledName = module->sym(const_slice<i8>{ buffer, 1024 - target.size() });
-            if (function->captures.size()) {
-                for (i64 i = (1024 - target.size()) + 9; i >= 9; i --)
-                    target[i] = target[i - 9];
-                memory::copy(target.data(), ".closure.", 9);
-                function->closureVar = module->sym(const_slice<i8>{ buffer, 1024 - (target.size() + 9) });;
-            }
             return function->mangledName;
-        }
-
-        Symbol closureVarName(Module* module, Function* function) {
-            if (function->closureVar == InvalidSymbol)
-                mangledName(module, function);
-            return function->closureVar;
         }
 
         u32 expressionDepth = 0;
@@ -776,7 +778,34 @@ namespace clover {
         }
     };
 
-    JasmineOperand generateGetSlice(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, maybe<JasmineOperand> low, maybe<JasmineOperand> high, Type* sliceType = nullptr);
+    struct AccessBase {
+        enum Kind {
+            Local,
+            Global,
+            Capture
+        };
+        Kind kind;
+        union {
+            JasmineOperand operand;
+            struct { u32 id : 31, byRef : 1; };
+        };
+
+        static AccessBase local(JasmineOperand operand) {
+            assert(!jasmine_is_static_ref(operand));
+            return { .kind = Local, .operand = operand };
+        }
+
+        static AccessBase global(JasmineOperand operand) {
+            assert(jasmine_is_static_ref(operand));
+            return { .kind = Global, .operand = operand };
+        }
+
+        static AccessBase capture(u32 i, bool byRef) {
+            return { .kind = Capture, .id = i, .byRef = byRef };
+        }
+    };
+
+    JasmineOperand generateGetSlice(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, maybe<JasmineOperand> low, maybe<JasmineOperand> high, Type* sliceType = nullptr);
 
     JasmineOperand coerce(GenerationContext& genCtx, JasmineBuilder builder, Type destType, Type srcType, JasmineOperand operand) {
         destType = expand(destType);
@@ -807,7 +836,9 @@ namespace clover {
                     jasmine_append_set_field(builder, loweredFunc, result, 0, genCtx.funcref(genCtx.mangledName(genCtx.module, srcType.asFunc().knownFunction())));
                     if (srcType.asFunc().knownFunction()->captures.size()) {
                         auto closure = genCtx.temp();
-                        jasmine_append_addr(builder, genCtx.lower(srcType), closure, genCtx.local(srcType.asFunc().knownFunction()->localIndex));
+                        auto func = srcType.asFunc().knownFunction();
+                        JasmineOperand closureSrc = ::load<JasmineOperand>(&func->jasmineClosureVar);
+                        jasmine_append_addr(builder, genCtx.lower(srcType), closure, operand);
                         jasmine_append_set_field(builder, loweredFunc, result, 1, closure);
                     }
                     break;
@@ -822,7 +853,7 @@ namespace clover {
                         result = operand;
                         break;
                     }
-                    return generateGetSlice(genCtx, builder, srcType, operand, none<JasmineOperand>(), none<JasmineOperand>());
+                    return generateGetSlice(genCtx, builder, srcType, AccessBase::local(operand), none<JasmineOperand>(), none<JasmineOperand>());
 
                 default:
                     if (destType == Void) {
@@ -867,7 +898,7 @@ namespace clover {
         return coerce(genCtx, builder, destType, typeOf(ast), result);
     }
 
-    JasmineOperand generateGetTag(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, Type destType);
+    JasmineOperand generateGetTag(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, Type destType);
 
     JasmineOperand generateCompare(GenerationContext& genCtx, JasmineBuilder builder, AST ast, Type destType, void (*builder_func)(JasmineBuilder, JasmineType, JasmineOperand, JasmineOperand, JasmineOperand)) {
         Type operandType = typeOf(ast, 0);
@@ -880,8 +911,8 @@ namespace clover {
                 // Tautological - return true.
                 return genCtx.imm(1);
             }
-            lhs = generateGetTag(genCtx, builder, operandType, lhs, genCtx.module->u32Type());
-            rhs = generateGetTag(genCtx, builder, operandType, rhs, genCtx.module->u32Type());
+            lhs = generateGetTag(genCtx, builder, operandType, AccessBase::local(lhs), genCtx.module->u32Type());
+            rhs = generateGetTag(genCtx, builder, operandType, AccessBase::local(rhs), genCtx.module->u32Type());
             loweredType = genCtx.tagType();
             // Fall through.
         }
@@ -1078,8 +1109,8 @@ namespace clover {
                     knownCondOp = cond.kind();
                     lhs = generate(genCtx, builder, cond.child(0), typeOf(cond, 0));
                     rhs = generate(genCtx, builder, cond.child(1), typeOf(cond, 0));
-                    lhs = generateGetTag(genCtx, builder, type, lhs, genCtx.module->u32Type());
-                    rhs = generateGetTag(genCtx, builder, type, rhs, genCtx.module->u32Type());
+                    lhs = generateGetTag(genCtx, builder, type, AccessBase::local(lhs), genCtx.module->u32Type());
+                    rhs = generateGetTag(genCtx, builder, type, AccessBase::local(rhs), genCtx.module->u32Type());
                     type = cond.module->u32Type();
                 } else if (isAtom(type)) {
                     knownCondOp = ASTKind::Bool;
@@ -1182,18 +1213,42 @@ namespace clover {
         }
     }
 
-    triple<Type, JasmineOperand, bool> materializeAggregateBase(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand base) {
+    AccessBase materializeAccessBase(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AST ast) {
+        if (isStaticVar(ast))
+            return AccessBase::global(genCtx.global(ast.variable()));
+        else if (ast.kind() == ASTKind::Capture)
+            return AccessBase::capture(ast.variable(), genCtx.func()->captures[ast.variable()].byRef);
+        return AccessBase::local(generate(genCtx, builder, ast, baseType));
+    }
+
+    triple<Type, JasmineOperand, bool> materializeAggregateBase(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase base) {
         bool isPointer = baseType.isPtr();
         Type aggregateType = isPointer ? expand(baseType.asPtr().elementType()) : expand(baseType);
-        if (jasmine_is_static_ref(base)) { // Base is a global, implicitly a pointer.
+        if (base.kind == AccessBase::Global) { // Base is a global, implicitly a pointer.
             if (isPointer) { // Global pointer needs double dereference.
                 JasmineOperand ptr = genCtx.temp();
-                jasmine_append_load(builder, JASMINE_TYPE_PTR, ptr, base);
-                base = ptr;
+                jasmine_append_load(builder, JASMINE_TYPE_PTR, ptr, base.operand);
+                base.operand = ptr;
             }
             isPointer = true;
+        } else if (base.kind == AccessBase::Capture) {
+            if (base.byRef && isPointer) {
+                JasmineOperand ptr = genCtx.temp();
+                jasmine_append_load_field(builder, genCtx.closureType(), ptr, genCtx.closure(), base.id);
+                base.operand = ptr;
+            } else if (base.byRef) {
+                JasmineOperand ptr = genCtx.temp();
+                jasmine_append_load_field(builder, genCtx.closureType(), ptr, genCtx.closure(), base.id);
+                isPointer = true;
+                base.operand = ptr;
+            } else {
+                JasmineOperand ptr = genCtx.temp();
+                jasmine_append_offset_field(builder, genCtx.closureType(), ptr, genCtx.closure(), base.id);
+                isPointer = true;
+                base.operand = ptr;
+            }
         }
-        return { aggregateType, base, isPointer };
+        return { aggregateType, base.operand, isPointer };
     }
 
     triple<JasmineType, Type, u32> computeFieldAccessTypes(GenerationContext& genCtx, Type aggregateType, u32 fieldId) {
@@ -1223,7 +1278,7 @@ namespace clover {
             unreachable("Invalid type ", aggregateType, " for field access base.");
     }
 
-    JasmineOperand generateGetTag(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, Type destType) {
+    JasmineOperand generateGetTag(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, Type destType) {
         const auto [aggregateType, baseRef, isPointerRef] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
         const auto [loweredAggregate, fieldType, _] = computeFieldAccessTypes(genCtx, aggregateType, 0);
 
@@ -1246,7 +1301,7 @@ namespace clover {
         return coerce(genCtx, builder, destType, genCtx.module->u32Type(), result);
     }
 
-    JasmineOperand generateGetField(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, u32 fieldId, Type destType) {
+    JasmineOperand generateGetField(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, u32 fieldId, Type destType) {
         const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
         const auto [loweredAggregate, fieldType, id] = computeFieldAccessTypes(genCtx, aggregateType, fieldId);
 
@@ -1259,7 +1314,7 @@ namespace clover {
         return coerce(genCtx, builder, destType, fieldType, result);
     }
 
-    JasmineOperand generateAddrField(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, u32 fieldId) {
+    JasmineOperand generateAddrField(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, u32 fieldId) {
         const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
         const auto [loweredAggregate, fieldType, id] = computeFieldAccessTypes(genCtx, aggregateType, fieldId);
 
@@ -1285,7 +1340,7 @@ namespace clover {
             unreachable("Invalid type ", aggregateType, " for field access base.");
     }
 
-    void generateSetField(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, u32 fieldId, JasmineOperand value) {
+    void generateSetField(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, u32 fieldId, JasmineOperand value) {
         const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
         const auto [loweredAggregate, fieldType, id] = computeFieldAccessTypes(genCtx, aggregateType, fieldId);
         if (isPointer) {
@@ -1295,30 +1350,23 @@ namespace clover {
         jasmine_append_set_field(builder, loweredAggregate, base, id, value);
     }
 
-    JasmineOperand generateLength(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand base, Type destType) {
+    JasmineOperand generateLength(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, Type destType) {
         bool isPointer = baseType.isPtr();
         Type aggregateType = isPointer ? expand(baseType.asPtr().elementType()) : baseType;
         if (aggregateType.isArray())
             return genCtx.imm(aggregateType.asArray().length());
-        assert(aggregateType.isSlice());
-
-        if (jasmine_is_static_ref(base)) { // Base is a global, implicitly a pointer.
-            if (isPointer) { // Global pointer needs double dereference.
-                JasmineOperand ptr = genCtx.temp();
-                jasmine_append_load(builder, JASMINE_TYPE_PTR, ptr, base);
-                base = ptr;
-            }
-            isPointer = true;
-        }
         JasmineOperand result = genCtx.temp();
-        if (isPointer)
-            jasmine_append_load_field(builder, genCtx.lower(baseType), result, base, 1);
-        else
-            jasmine_append_get_field(builder, genCtx.lower(baseType), result, base, 1);
+        {
+            const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
+            if (isPointer)
+                jasmine_append_load_field(builder, genCtx.lower(aggregateType), result, base, 1);
+            else
+                jasmine_append_get_field(builder, genCtx.lower(aggregateType), result, base, 1);
+        }
         return coerce(genCtx, builder, destType, genCtx.module->u64Type(), result);
     }
 
-    JasmineOperand generateGetIndex(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, JasmineOperand index, Type destType) {
+    JasmineOperand generateGetIndex(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, JasmineOperand index, Type destType) {
         const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
 
         JasmineOperand result = genCtx.temp();
@@ -1344,7 +1392,7 @@ namespace clover {
             unreachable("Invalid base type ", baseType, " for indexed access.");
     }
 
-    JasmineOperand generateAddrIndex(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, JasmineOperand index) {
+    JasmineOperand generateAddrIndex(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, JasmineOperand index) {
         const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
 
         JasmineOperand result = genCtx.temp();
@@ -1368,7 +1416,7 @@ namespace clover {
             unreachable("Invalid base type ", baseType, " for indexed access.");
     }
 
-    void generateSetIndex(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, JasmineOperand index, AST src) {
+    void generateSetIndex(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, JasmineOperand index, AST src) {
         const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
 
         if (aggregateType.isArray()) {
@@ -1393,7 +1441,7 @@ namespace clover {
             unreachable("Invalid base type ", baseType, " for indexed access.");
     }
 
-    JasmineOperand generateGetSlice(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, JasmineOperand aggregate, maybe<JasmineOperand> low, maybe<JasmineOperand> high, Type* type) {
+    JasmineOperand generateGetSlice(GenerationContext& genCtx, JasmineBuilder builder, Type baseType, AccessBase aggregate, maybe<JasmineOperand> low, maybe<JasmineOperand> high, Type* type) {
         const auto [aggregateType, base, isPointer] = materializeAggregateBase(genCtx, builder, baseType, aggregate);
 
         JasmineOperand addr, size;
@@ -1673,12 +1721,12 @@ namespace clover {
                                 auto loweredSplat = genCtx.lower(splatType);
                                 JasmineOperand tuple = getLValue(pattern.child(i + 1).child(0));
                                 for (u32 j = i; j < structType.count(); j ++) {
-                                    auto field = generateGetField(genCtx, builder, inputType, input, j, expand(structType.fieldType(j)));
+                                    auto field = generateGetField(genCtx, builder, inputType, AccessBase::local(input), j, expand(structType.fieldType(j)));
                                     jasmine_append_store_field(builder, loweredSplat, tuple, j - i, field);
                                 }
                                 break;
                             }
-                            auto field = generateGetField(genCtx, builder, inputType, input, i, expand(structType.fieldType(i)));
+                            auto field = generateGetField(genCtx, builder, inputType, AccessBase::local(input), i, expand(structType.fieldType(i)));
                             generatePattern(genCtx, builder, pattern.child(i + 1), expand(structType.fieldType(i)), field, fail);
                         }
                         break;
@@ -1693,7 +1741,7 @@ namespace clover {
                         }
 
                         auto namedType = baseType.asNamed();
-                        auto field = generateGetField(genCtx, builder, inputType, input, 0, namedType.innerType());
+                        auto field = generateGetField(genCtx, builder, inputType, AccessBase::local(input), 0, namedType.innerType());
                         generatePattern(genCtx, builder, pattern.child(1), namedType.innerType(), field, fail);
                         break;
                     }
@@ -1728,7 +1776,7 @@ namespace clover {
                     assert(baseType.isSlice());
                     elementType = expand(baseType.asSlice().elementType());
 
-                    length = generateLength(genCtx, builder, inputType, input, genCtx.module->u64Type());
+                    length = generateLength(genCtx, builder, inputType, AccessBase::local(input), genCtx.module->u64Type());
                     if (minLength > 0 && maxLength == -1) {
                         continuation = genCtx.addBlock();
                         jasmine_append_br_lt(builder, genCtx.sizeType(), length, genCtx.imm(minLength), genCtx.addEdgeTo(fail), genCtx.addEdgeTo(continuation));
@@ -1753,7 +1801,7 @@ namespace clover {
                     if (pattern.child(i).kind() == ASTKind::Splat) {
                         auto splat = pattern.child(i);
                         if (i == pattern.arity() - 1) {
-                            auto value = generateGetSlice(genCtx, builder, inputType, input, some<JasmineOperand>(hasDynamicIndex ? index : genCtx.imm(i)), none<JasmineOperand>());
+                            auto value = generateGetSlice(genCtx, builder, inputType, AccessBase::local(input), some<JasmineOperand>(hasDynamicIndex ? index : genCtx.imm(i)), none<JasmineOperand>());
                             generatePattern(genCtx, builder, splat.child(0), typeOf(splat, 0), value, fail);
                             break;
                         } else {
@@ -1772,7 +1820,7 @@ namespace clover {
                             jasmine_append_br_ge(builder, genCtx.sizeType(), index, length, genCtx.addEdgeTo(fail), genCtx.addEdgeTo(continuation));
                             jasmine_builder_set_block(builder, continuation);
 
-                            auto field = generateGetIndex(genCtx, builder, inputType, input, index, elementType);
+                            auto field = generateGetIndex(genCtx, builder, inputType, AccessBase::local(input), index, elementType);
                             generatePattern(genCtx, builder, nextPattern, elementType, field, loop);
                             jasmine_append_br(builder, genCtx.addEdgeTo(loopEnd));
                             jasmine_builder_set_block(builder, loop);
@@ -1781,19 +1829,19 @@ namespace clover {
                             continuation = genCtx.addBlock();
                             jasmine_append_br_ge(builder, genCtx.sizeType(), index, length, genCtx.addEdgeTo(fail), genCtx.addEdgeTo(continuation));
                             jasmine_builder_set_block(builder, continuation);
-                            field = generateGetIndex(genCtx, builder, inputType, input, index, elementType);
+                            field = generateGetIndex(genCtx, builder, inputType, AccessBase::local(input), index, elementType);
                             generatePattern(genCtx, builder, nextPattern, elementType, field, loop);
                             jasmine_append_br(builder, genCtx.addEdgeTo(loopEnd));
 
                             jasmine_builder_set_block(builder, loopEnd);
                             jasmine_append_mov(builder, genCtx.sizeType(), end, index);
                             jasmine_append_add(builder, genCtx.sizeType(), index, index, genCtx.imm(1)); // Need one more advance since we also matched the next pattern.
-                            auto value = generateGetSlice(genCtx, builder, inputType, input, some<JasmineOperand>(start), some<JasmineOperand>(end));
+                            auto value = generateGetSlice(genCtx, builder, inputType, AccessBase::local(input), some<JasmineOperand>(start), some<JasmineOperand>(end));
                             generatePattern(genCtx, builder, splat.child(0), typeOf(splat, 0), value, fail);
                             continue;
                         }
                     }
-                    auto field = generateGetIndex(genCtx, builder, inputType, input, hasDynamicIndex ? index : genCtx.imm(i), elementType);
+                    auto field = generateGetIndex(genCtx, builder, inputType, AccessBase::local(input), hasDynamicIndex ? index : genCtx.imm(i), elementType);
                     if (hasDynamicIndex)
                         jasmine_append_add(builder, genCtx.sizeType(), index, index, genCtx.imm(1));
                     auto subpattern = pattern.child(i);
@@ -1814,12 +1862,12 @@ namespace clover {
                         JasmineOperand tuple = getLValue(pattern.child(i).child(0));
                         for (u32 j = i; j < tupleType.count(); j ++) {
                             auto temp = genCtx.temp();
-                            auto field = generateGetField(genCtx, builder, inputType, input, j, tupleType.fieldType(j));
+                            auto field = generateGetField(genCtx, builder, inputType, AccessBase::local(input), j, tupleType.fieldType(j));
                             jasmine_append_store_field(builder, loweredTuple, tuple, j - i, field);
                         }
                         break;
                     }
-                    auto field = generateGetField(genCtx, builder, inputType, input, i, tupleType.fieldType(i));
+                    auto field = generateGetField(genCtx, builder, inputType, AccessBase::local(input), i, tupleType.fieldType(i));
                     generatePattern(genCtx, builder, pattern.child(i), tupleType.fieldType(i), field, fail);
                 }
 
@@ -1889,8 +1937,8 @@ namespace clover {
                             continue; // Trivial type match.
 
                         auto field = fieldType.isPtr()
-                            ? generateGetField(genCtx, builder, baseType, input, i, fieldType)
-                            : generateAddrField(genCtx, builder, baseType, input, i);
+                            ? generateGetField(genCtx, builder, baseType, AccessBase::local(input), i, fieldType)
+                            : generateAddrField(genCtx, builder, baseType, AccessBase::local(input), i);
                         jasmine_append_load_field(builder, genCtx.lower(tup.fieldType(i)), tag, field, 0);
 
                         continuation = genCtx.addBlock();
@@ -2377,8 +2425,9 @@ namespace clover {
             return existing->value;
 
         array<i8, 256> buffer;
-        slice<i8> iter = format((slice<i8>)buffer, ".new.");
+        slice<i8> iter = format((slice<i8>)buffer, "<new.");
         iter = genCtx.mangleType(iter, type);
+        iter = format(iter, ">");
         auto namestr = buffer[{0, 256 - iter.size()}];
         Symbol name = module->sym(namestr);
 
@@ -2613,8 +2662,9 @@ namespace clover {
             return existing->value;
 
         array<i8, 256> buffer;
-        slice<i8> iter = format((slice<i8>)buffer, ".del.");
+        slice<i8> iter = format((slice<i8>)buffer, "<del.");
         iter = genCtx.mangleType(iter, type);
+        iter = format(iter, ">");
         auto namestr = buffer[{0, 256 - iter.size()}];
         Symbol name = module->sym(namestr);
         JasmineFunction dtor = jasmine_create_function(genCtx.output, namestr.data(), namestr.size(), JASMINE_TYPE_VOID, JASMINE_FUNCTION_FLAGS_WEAK);
@@ -2940,8 +2990,13 @@ namespace clover {
             case ASTKind::ResolvedFunction: {
                 Function* function = expand(ast.resolvedFunction());
                 auto name = genCtx.module->str(genCtx.mangledName(module, function));
-                return coerce(genCtx, builder, destType, function->type(), genCtx.local(function->localIndex));
+                auto closure = ::load<JasmineOperand>(&function->jasmineClosureVar);
+                return coerce(genCtx, builder, destType, function->type(), closure);
             }
+
+            case ASTKind::EnsureFunction:
+                result = generate(genCtx, builder, ast.child(0), typeOf(ast));
+                return coerce(genCtx, builder, destType, typeOf(ast), result);
 
             case ASTKind::Global: {
                 const auto& varInfo = ast.varInfo(genCtx.func());
@@ -2963,7 +3018,7 @@ namespace clover {
                 // Since this is behavior somewhat unique to global variables,
                 // we add special checking for it here.
                 if (expand(destType).isSlice() && globalType.isArray())
-                    return generateGetSlice(genCtx, builder, globalType, genCtx.staticref(name), none<JasmineOperand>(), none<JasmineOperand>());
+                    return generateGetSlice(genCtx, builder, globalType, AccessBase::global(genCtx.staticref(name)), none<JasmineOperand>(), none<JasmineOperand>());
 
                 auto dest = genCtx.temp();
                 jasmine_append_load(builder, loweredType, dest, genCtx.staticref(name));
@@ -3414,8 +3469,22 @@ namespace clover {
                 return coerce(genCtx, builder, destType, typeOf(ast), dest);
             }
 
-            case ASTKind::GenericFunDecl:
+            case ASTKind::GenericFunDecl: {
+                if (ast.scope()->parent->function) {
+                    // Nested generic functions do actually need to emit their instantiations inline.
+                    AST list = ast.child(1);
+                    while (list.kind() == ASTKind::Then) {
+                        AST func = list.child(1);
+                        if (module->instantiationsToGenerate.contains(func.function()))
+                            generate(genCtx, builder, func, module->voidType());
+                        list = list.child(0);
+                    }
+                    AST func = list;
+                    if (module->instantiationsToGenerate.contains(func.function()))
+                        generate(genCtx, builder, func, module->voidType());
+                }
                 return JASMINE_INVALID_OPERAND;
+            }
 
             case ASTKind::FunDecl: {
                 if (ast.child(4).kind() != ASTKind::Missing) {
@@ -3442,7 +3511,7 @@ namespace clover {
                             genCtx.setLocal(param.child(1).variable(), paramOperand);
                     }
                     if (ast.function()->captures.size())
-                        genCtx.setClosure(jasmine_add_parameter(func, JASMINE_TYPE_PTR, ".closure", 8));
+                        genCtx.setClosure(jasmine_add_parameter(func, JASMINE_TYPE_PTR, ".closure", 8), genCtx.lower(funType));
                     auto entrypoint = jasmine_add_block(func);
                     jasmine_set_entrypoint(func, entrypoint);
                     jasmine_builder_set_block(builder, entrypoint);
@@ -3450,19 +3519,48 @@ namespace clover {
                     genCtx.leave();
 
                     if (ast.function()->captures.size()) {
-                        auto var = genCtx.local(ast.function()->localIndex);
+                        auto var = genCtx.temp();
                         auto record = genCtx.lower(funType);
                         jasmine_append_var(builder, record, var);
                         for (const auto& [i, capture] : enumerate(ast.function()->captures)) {
                             const auto& info = ast.function()->locals[capture.index];
-                            assert(ast.module->scopes[info.defScope]->function == genCtx.func());
-                            if (capture.byRef) {
+                            if (info.expand(module).kind == VariableKind::Capture) {
+                                // Our parent captured this variable.
+                                auto parent = ast.scope()->parent->function;
+                                auto parentRecord = genCtx.lower(parent->type());
+                                bool found = false;
+                                for (u32 j = 0; j < parent->captures.size(); j ++) if (parent->captures[i].index == info.index) {
+                                    if (capture.byRef && parent->captures[i].byRef) {
+                                        auto tmp = genCtx.temp();
+                                        jasmine_append_load_field(builder, parentRecord, tmp, genCtx.closure(), i);
+                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                    } else if (capture.byRef) {
+                                        auto tmp = genCtx.temp();
+                                        jasmine_append_offset_field(builder, parentRecord, tmp, genCtx.closure(), i);
+                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                    } else if (parent->captures[i].byRef) {
+                                        auto ptr = genCtx.temp(), tmp = genCtx.temp();
+                                        jasmine_append_load_field(builder, parentRecord, ptr, genCtx.closure(), i);
+                                        jasmine_append_load(builder, genCtx.lower(parent->captures[i].type), tmp, ptr);
+                                        tmp = coerce(genCtx, builder, ast.module->type(ast.function()->captures[i].type), ast.module->type(parent->captures[j].type), tmp);
+                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                    } else {
+                                        auto tmp = genCtx.temp();
+                                        jasmine_append_load_field(builder, parentRecord, tmp, genCtx.closure(), i);
+                                        tmp = coerce(genCtx, builder, ast.module->type(ast.function()->captures[i].type), ast.module->type(parent->captures[j].type), tmp);
+                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                    }
+                                    found = true;
+                                }
+                                assert(found);
+                            } else if (capture.byRef) {
                                 auto tmp = genCtx.temp();
                                 jasmine_append_addr(builder, JASMINE_TYPE_PTR, tmp, genCtx.local(info.index));
                                 jasmine_append_set_field(builder, record, var, i, tmp);
                             } else
                                 jasmine_append_set_field(builder, record, var, i, genCtx.local(info.index));
                         }
+                        ::store<JasmineOperand>(var, &ast.function()->jasmineClosureVar);
                     }
                 }
                 return JASMINE_INVALID_OPERAND;
@@ -3620,9 +3718,7 @@ namespace clover {
             case ASTKind::SetField:
             case ASTKind::AddrField: {
                 Type baseType = typeOf(ast, 0);
-                auto base = isStaticVar(ast.child(0))
-                    ? genCtx.global(ast.child(0).variable())
-                    : generate(genCtx, builder, ast.child(0), baseType);
+                auto base = materializeAccessBase(genCtx, builder, baseType, ast.child(0));
                 switch (ast.kind()) {
                     case ASTKind::GetField:
                         return generateGetField(genCtx, builder, baseType, base, ast.child(1).fieldId(), destType);
@@ -3640,9 +3736,7 @@ namespace clover {
             case ASTKind::GetFields:
             case ASTKind::AddrFields: {
                 Type baseType = typeOf(ast, 0);
-                auto base = isStaticVar(ast.child(0))
-                    ? genCtx.global(ast.child(0).variable())
-                    : generate(genCtx, builder, ast.child(0), baseType);
+                auto base = materializeAccessBase(genCtx, builder, baseType, ast.child(0));
 
                 Type resultType = typeOf(ast);
                 auto loweredResult = genCtx.lower(resultType);
@@ -3660,15 +3754,11 @@ namespace clover {
 
             case ASTKind::SetFields: {
                 Type baseType = typeOf(ast, 0);
-                auto base = isStaticVar(ast.child(0))
-                    ? genCtx.global(ast.child(0).variable())
-                    : generate(genCtx, builder, ast.child(0), baseType);
+                auto base = materializeAccessBase(genCtx, builder, baseType, ast.child(0));
 
                 AST src = ast.child(ast.arity() - 1);
                 Type inputType = typeOf(src);
-                auto input = isStaticVar(src)
-                    ? genCtx.global(src.variable())
-                    : generate(genCtx, builder, src, baseType);
+                auto input = materializeAccessBase(genCtx, builder, inputType, src);
 
                 for (u32 i = 1; i < ast.arity() - 1; i ++) {
                     auto dstId = ast.child(i).fieldId();
@@ -3680,9 +3770,7 @@ namespace clover {
 
             case ASTKind::GetSlice: {
                 Type baseType = typeOf(ast, 0);
-                auto base = isStaticVar(ast.child(0))
-                    ? genCtx.global(ast.child(0).variable())
-                    : generate(genCtx, builder, ast.child(0), baseType);
+                auto base = materializeAccessBase(genCtx, builder, baseType, ast.child(0));
                 maybe<JasmineOperand> low, high;
                 if (!ast.child(1).missing())
                     low = some<JasmineOperand>(generate(genCtx, builder, ast.child(1), module->u64Type()));
@@ -3693,9 +3781,7 @@ namespace clover {
 
             case ASTKind::SetSlice: {
                 Type baseType = typeOf(ast, 0);
-                auto base = isStaticVar(ast.child(0))
-                    ? genCtx.global(ast.child(0).variable())
-                    : generate(genCtx, builder, ast.child(0), baseType);
+                auto base = materializeAccessBase(genCtx, builder, baseType, ast.child(0));
                 maybe<JasmineOperand> low, high;
                 if (!ast.child(1).missing())
                     low = some<JasmineOperand>(generate(genCtx, builder, ast.child(1), module->u64Type()));
@@ -3756,9 +3842,7 @@ namespace clover {
 
             case ASTKind::Length: {
                 Type baseType = typeOf(ast, 0);
-                auto base = isStaticVar(ast.child(0))
-                    ? genCtx.global(ast.child(0).variable())
-                    : generate(genCtx, builder, ast.child(0), baseType);
+                auto base = materializeAccessBase(genCtx, builder, baseType, ast.child(0));
                 return coerce(genCtx, builder, destType, typeOf(ast), generateLength(genCtx, builder, baseType, base, typeOf(ast)));
             }
 
@@ -3771,9 +3855,7 @@ namespace clover {
             case ASTKind::SetIndex:
             case ASTKind::AddrIndex: {
                 Type baseType = typeOf(ast, 0);
-                auto base = isStaticVar(ast.child(0))
-                    ? genCtx.global(ast.child(0).variable())
-                    : generate(genCtx, builder, ast.child(0), baseType);
+                auto base = materializeAccessBase(genCtx, builder, baseType, ast.child(0));
                 auto index = generate(genCtx, builder, ast.child(1), ast.module->u64Type());
                 switch (ast.kind()) {
                     case ASTKind::GetIndex:
@@ -3883,7 +3965,7 @@ namespace clover {
                 for (AST child : ast)
                     result = generate(genCtx, builder, child, destType);
                 if (destType != Void)
-                    return coerce(genCtx, builder, destType, typeOf(ast, ast.arity() - 1), result);
+                    return result;
                 return JASMINE_INVALID_OPERAND;
             }
             default:
@@ -3989,8 +4071,11 @@ namespace clover {
         jasmine_append_ret_void(builder);
         genCtx.leave();
 
-        for (Function* function : module->instantiationsToGenerate)
-            generate(genCtx, builder, function->module->node(function->decl), module->voidType());
+        for (Function* function : module->instantiationsToGenerate) {
+            auto node = function->module->node(function->decl);
+            if (!node.scope()->parent->function)
+                generate(genCtx, builder, node, module->voidType());
+        }
 
         if (optimizationLevel < 2) {
             jasmine_compile_module_only(*genCtx.assembly, output, optimizationLevel, true);

@@ -59,6 +59,7 @@ namespace clover {
         vec<NodeIndex, 8> addressOfs;
         vec<NodeIndex, 8> assignments;
         vec<pair<NodeIndex, NodeIndex>, 8> splats;
+        vec<NodeIndex, 8> functionUses;
         vec<TypeDecl> typeDecls;
 
         void enterTypeDecl(Scope* scope, vec<triple<Symbol, TypeIndex, IndexPair<u32, u32>>, 8>* discoveredTypeParameters, vec<TypeIndex>* instantiatedTypes) {
@@ -117,6 +118,10 @@ namespace clover {
 
         void reportAssignment(NodeIndex node) {
             assignments.push(node);
+        }
+
+        void reportFunctionUse(NodeIndex parent) {
+            functionUses.push(parent);
         }
 
         void use(ScopeIndex scope, NodeIndex node) {
@@ -310,7 +315,7 @@ namespace clover {
                     if (!result) {
                         auto decl = generic->module->node(generic->decl);
                         error(scope->module, IndexPair { pos, pos }, "Couldn't resolve field '", scope->module->str(field), "' within type ", inst)
-                            .note(generic->module, span(decl.childOrigin(0), decl.childOrigin(1)), generic->module->str(generic->name), " declared here.");
+                            .note(generic->module, span(decl.childOrigin(0), decl.childOrigin(1)), generic, " declared here.");
                         break;
                     }
                     VariableInfo info;
@@ -833,8 +838,10 @@ namespace clover {
 
     AST resolveIdentifier(Module* module, ResolutionContext& ctx, Scope* scope, AST parent, AST ast, VariableHandle entry, Expectation expectation) {
         if (!entry) {
-            if (expectation == ExpectType)
+            if (expectation == ExpectType) {
+                error(module, parent.origin(), "Undefined variable '", module->str(ast.symbol()), "'.");
                 return module->add(ASTKind::Error).positionless();
+            }
             assert(parent);
             ctx.use(scope->index, parent.node);
             return ast;
@@ -873,8 +880,30 @@ namespace clover {
                     return module->add(ASTKind::Typename, Local(entry.index()));
             case VariableKind::Variable: {
                 if (scope->function && entry.scope->function && entry.scope->function != scope->function) {
-                    // Capture this variable.
-                    scope->addCapture(module, ast, entry.info().type, entry.scope, entry.index(), ast.symbol());
+                    // The functions are different, so we need to capture this
+                    // variable.
+                    auto type = entry.info().type;
+
+                    // If there are other functions between us and the
+                    // defining function, those functions also need to capture
+                    // this variable, and we need to capture it from them.
+                    while (scope->kind != ScopeKind::Function)
+                        scope = scope->parent;
+                    vec<Scope*> functions;
+                    functions.push(scope);
+                    scope = scope->parent;
+                    while (scope->function != entry.scope->function) {
+                        while (scope->kind != ScopeKind::Function)
+                            scope = scope->parent;
+                        functions.push(scope);
+                        scope = scope->parent;
+                    }
+                    for (i64 i = i64(functions.size()) - 1; i >= 0; i --) {
+                        Scope* parent = i + 1 == functions.size() ? entry.scope : functions[i + 1];
+                        auto index = parent == entry.scope ? entry.index() : parent->findLocal(ast.symbol()).index;
+                        functions[i]->addCapture(module, ast, type, parent, index, ast.symbol());
+                    }
+                    scope = functions[0];
                     auto index = scope->findLocal(ast.symbol()).index;
                     for (u32 i = 0; i < scope->function->captures.size(); i ++)
                         if (scope->function->captures[i].index == index)
@@ -907,9 +936,12 @@ namespace clover {
             case VariableKind::ConstFunction:
                 unreachable("TODO: Implement constant functions.");
 
-            case VariableKind::Function:
+            case VariableKind::Function: {
+                ctx.reportFunctionUse(parent.node);
                 return module->add(ASTKind::ResolvedFunction, entry.scope->module->functions[entry.info().functionIndex]);
+            }
             case VariableKind::OverloadedFunction:
+                ctx.reportFunctionUse(parent.node);
                 return module->add(ASTKind::ResolvedOverloads, entry.scope->module->overloads[entry.info().overloadsIndex]);
 
             case VariableKind::Namespace: {
@@ -990,7 +1022,7 @@ namespace clover {
                 // Otherwise, we become an address-of.
                 ast.setKind(ast.kind() == ASTKind::GetField ? ASTKind::EnsureAddrField : ASTKind::EnsureAddrFields);
                 if (base.kind() == ASTKind::Capture)
-                    ast.function()->captures[base.variable()].byRef = true;
+                    ast.function()->markCaptureByRef(base.variable());
                 return ast;
             }
             case ASTKind::GetIndex:
@@ -1003,7 +1035,7 @@ namespace clover {
                 // address-of operations.
                 ast.setKind(ast.kind() == ASTKind::GetIndex ? ASTKind::EnsureAddrIndex : ASTKind::EnsureAddrIndices);
                 if (ast.child(0).kind() == ASTKind::Capture)
-                    ast.function()->captures[ast.child(0).variable()].byRef = true;
+                    ast.function()->markCaptureByRef(ast.child(0).variable());
                 return ast;
             }
             default:
@@ -1118,7 +1150,7 @@ namespace clover {
                     return module->add(ASTKind::Error);
                 }
                 type_assert(result);
-                call.setChild(0, resolveIdentifier(module, ctx, scope, call, call.child(0), module->naturalize({ result.scope, result.index }), expectation));
+                call.setChild(0, resolveIdentifier(module, ctx, scope, call, call.indexedChild(0), module->naturalize({ result.scope, result.index }), expectation));
                 for (u32 i = 2; i < call.arity(); i ++)
                     call.setChild(i - 1, call.child(i));
                 call.setArity(call.arity() - 1);
@@ -2350,8 +2382,11 @@ namespace clover {
                     }
                 }
 
-                auto entry = module->lookup(scope, function->name);
-                assert(entry);
+                VariableHandle entry;
+                if (function->name != InvalidSymbol) {
+                    entry = module->lookup(scope, function->name);
+                    assert(entry);
+                }
 
                 if (!function->isGeneric) {
                     ast.setChild(1, module->add(ASTKind::ResolvedFunction, function));
@@ -2363,11 +2398,13 @@ namespace clover {
                     resolveChild(module, ctx, refTraits, ast, 4, ExpectValue);
                 }
 
-                Type funcType = module->funType(function, returnType, argumentTypes);
+                FunctionBuilder builder(module->types, function, returnType, argumentTypes);
+                Type funcType = module->funType(builder);
                 if (function->isGeneric)
                     function->genericType = funcType.index;
 
-                entry.setType(funcType);
+                if (function->name != InvalidSymbol)
+                    entry.setType(funcType);
                 ast.setType(funcType);
                 function->typeIndex = funcType.index;
 
@@ -2597,25 +2634,35 @@ namespace clover {
                 switch (base.kind()) {
                     case ASTKind::GetIndex:
                         module->replace(ast, ASTKind::SetIndex, base.child(0), base.child(1), value);
+                        if (base.child(0).kind() == ASTKind::Capture)
+                            ast.function()->markCaptureByRef(base.child(0).variable());
                         break;
                     case ASTKind::GetSlice:
                         module->replace(ast, ASTKind::SetSlice, base.child(0), base.child(1), base.child(2), value);
+                        if (base.child(0).kind() == ASTKind::Capture)
+                            ast.function()->markCaptureByRef(base.child(0).variable());
                         break;
                     case ASTKind::GetIndices: {
                         vec<AST> indices;
                         for (AST child : base.children(1))
                             indices.push(child);
                         module->replace(ast, ASTKind::SetIndices, base.child(0), indices, value);
+                        if (base.child(0).kind() == ASTKind::Capture)
+                            ast.function()->markCaptureByRef(base.child(0).variable());
                         break;
                     }
                     case ASTKind::GetField:
                         module->replace(ast, ASTKind::SetField, base.child(0), base.child(1), value);
+                        if (base.child(0).kind() == ASTKind::Capture)
+                            ast.function()->markCaptureByRef(base.child(0).variable());
                         break;
                     case ASTKind::GetFields: {
                         vec<AST> fields;
                         for (AST child : base.children(1))
                             fields.push(child);
                         module->replace(ast, ASTKind::SetFields, base.child(0), fields, value);
+                        if (base.child(0).kind() == ASTKind::Capture)
+                            ast.function()->markCaptureByRef(base.child(0).variable());
                         break;
                     }
                     case ASTKind::Deref:
@@ -2624,7 +2671,7 @@ namespace clover {
                     default:
                         // We should only be doing direct assignment on variables.
                         if (base.kind() == ASTKind::Capture)
-                            ast.function()->captures[base.variable()].byRef = true;
+                            ast.function()->markCaptureByRef(base.variable());
                         else if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global)
                             error(module, { ast, 0 }, "Can't assign to non-variable term '", snippet(ast, 0), "'.");
                         break;
@@ -2639,7 +2686,7 @@ namespace clover {
                         ast.setChild(0, base.child(0));
                         break;
                     case ASTKind::Capture:
-                        ast.function()->captures[base.variable()].byRef = true;
+                        ast.function()->markCaptureByRef(base.variable());
                         fallthrough;
                     case ASTKind::Local:
                     case ASTKind::Global:
@@ -2667,18 +2714,26 @@ namespace clover {
                 case ASTKind::GetIndex:
                     base.setKind(ASTKind::AddrIndex);
                     module->replace(ast, base);
+                    if (base.child(0).kind() == ASTKind::Capture)
+                        ast.function()->markCaptureByRef(base.child(0).variable());
                     break;
                 case ASTKind::GetIndices:
                     base.setKind(ASTKind::AddrIndices);
                     module->replace(ast, base);
+                    if (base.child(0).kind() == ASTKind::Capture)
+                        ast.function()->markCaptureByRef(base.child(0).variable());
                     break;
                 case ASTKind::GetField:
                     base.setKind(ASTKind::AddrField);
                     module->replace(ast, base);
+                    if (base.child(0).kind() == ASTKind::Capture)
+                        ast.function()->markCaptureByRef(base.child(0).variable());
                     break;
                 case ASTKind::GetFields:
                     base.setKind(ASTKind::AddrFields);
                     module->replace(ast, base);
+                    if (base.child(0).kind() == ASTKind::Capture)
+                        ast.function()->markCaptureByRef(base.child(0).variable());
                     break;
                 case ASTKind::AddrIndex:
                 case ASTKind::AddrIndices:
@@ -2691,7 +2746,7 @@ namespace clover {
                     break; // Assume these are meant to be here.
                 default:
                     if (base.kind() == ASTKind::Capture)
-                        ast.function()->captures[base.variable()].byRef = true;
+                        ast.function()->markCaptureByRef(base.variable());
                     else if (base.kind() != ASTKind::Local && base.kind() != ASTKind::Global) {
                         auto type = module->varType();
                         ast.setChild(0, module->add(ASTKind::Bind, ast.childOrigin(0), ast.scope(), type, module->addTempNode(ast.function(), type), ast.indexedChild(0)));
@@ -2721,6 +2776,23 @@ namespace clover {
                 default:
                     error(module, module->node(c).origin(), "Splatting is not permitted in this type of expression.");
                     break;
+            }
+        }
+    }
+
+    void resolveFunctionUses(Module* module, ResolutionContext& ctx) {
+        for (auto node : ctx.functionUses) {
+            auto parent = module->node(node);
+            for (u32 i = 0; i < parent.arity(); i ++) {
+                AST child = parent.child(i);
+                if (child.kind() != ASTKind::ResolvedFunction && child.kind() != ASTKind::ResolvedOverloads)
+                    continue;
+                if (child.kind() == ASTKind::ResolvedFunction && !child.resolvedFunction()->isGeneric)
+                    continue; // Non-overloaded, non-generic functions are allowed.
+                // Bare resolved functions are allowed
+                if (i == 0 && (parent.kind() == ASTKind::Call || parent.kind() == ASTKind::CallMethod))
+                    continue;
+                parent.setChild(i, module->add(ASTKind::EnsureFunction, parent.childOrigin(i), parent.scope(), InvalidType, child.withOrigin(parent.childOrigin(i))));
             }
         }
     }
@@ -2791,24 +2863,24 @@ namespace clover {
             case ASTKind::AddrField:
             case ASTKind::EnsureAddrField:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
-                assert(isIdentifier(ast.child(1)));
+                assert(isIdentifier(ast.child(1)) || ast.child(1).kind() == ASTKind::Unsigned);
                 return;
             case ASTKind::GetFields:
             case ASTKind::AddrFields:
             case ASTKind::EnsureAddrFields:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
                 for (u32 i = 1; i < ast.arity(); i ++)
-                    assert(isIdentifier(ast.child(i)));
+                    assert(isIdentifier(ast.child(i)) || ast.child(i).kind() == ASTKind::Unsigned);
                 return;
             case ASTKind::SetField:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
-                assert(isIdentifier(ast.child(1)));
+                assert(isIdentifier(ast.child(1)) || ast.child(1).kind() == ASTKind::Unsigned);
                 validateResolution(module, fn, some<AST>(ast), ast.child(2));
                 return;
             case ASTKind::SetFields:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
                 for (u32 i = 1; i < ast.arity() - 1; i ++)
-                    assert(isIdentifier(ast.child(i)));
+                    assert(isIdentifier(ast.child(i)) || ast.child(i).kind() == ASTKind::Unsigned);
                 validateResolution(module, fn, some<AST>(ast), ast.child(ast.arity() - 1));
                 return;
             case ASTKind::GenericFunDecl:
@@ -2853,6 +2925,7 @@ namespace clover {
         resolveAssignments(module, ctx);
         resolveAddressOfs(module, ctx);
         resolveSplats(module, ctx);
+        resolveFunctionUses(module, ctx);
         return resolvedNode;
     }
 
@@ -2871,6 +2944,7 @@ namespace clover {
         resolveAssignments(module, ctx);
         resolveAddressOfs(module, ctx);
         resolveSplats(module, ctx);
+        resolveFunctionUses(module, ctx);
         artifact->update(ArtifactKind::ResolvedAST, module);
         if UNLIKELY(config::printResolvedTree)
             module->print(module->compilation), println();

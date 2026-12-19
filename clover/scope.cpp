@@ -172,6 +172,7 @@ namespace clover {
 
     void Scope::addFunction(VariableKind kind, Function* function) {
         Symbol name = function->name;
+        assert(name != InvalidSymbol);
         if (entries.find(name) != entries.end()) {
             auto prev = entries.find(name)->value;
             const auto& varInfo = this->function ? this->function->locals[prev] : module->globals[prev];
@@ -839,13 +840,14 @@ namespace clover {
                 AST name = ast.child(1);
                 if (name.kind() == ASTKind::GetField) // Method-style function declaration. We don't worry about it in this pass.
                     name = name.child(1);
-                assert(isIdentifier(name));
+                assert(isIdentifier(name) || name.missing());
                 computeScopes(module, imports, currentScope, ast.child(3)); // Raises decl (should be independent of function, and can't reference it)
                 Function* function = module->addFunction(ast, currentScope->function);
                 Scope* newScope = module->addScope(ScopeKind::Function, ast.node, currentScope, function);
                 function->noMangling = name.kind() == ASTKind::Literal;
 
-                defineFunction(currentScope, name.symbol(), ast, function);
+                if (isIdentifier(name))
+                    defineFunction(currentScope, name.symbol(), ast, function);
 
                 ast.setScope(newScope);
                 computeScopes(module, imports, newScope, ast.child(0)); // Return type
@@ -861,6 +863,14 @@ namespace clover {
                 // We *don't* compute scopes for the body here - this is
                 // deferred to either name resolution (when we know the
                 // function isn't generic) or generic instantiation time.
+                break;
+            }
+            case ASTKind::Lambda: {
+                ast.setKind(ASTKind::Do);
+                ast.setScope(currentScope);
+                computeScopes(module, imports, currentScope, ast.child(0));
+                auto func = ast.child(0).function();
+                ast.setChild(1, module->add(ASTKind::EnsureFunction, ast.origin(), currentScope, module->add(ASTKind::ResolvedFunction, func)));
                 break;
             }
             case ASTKind::AliasDecl: {

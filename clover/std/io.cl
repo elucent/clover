@@ -266,6 +266,9 @@ IO write(type IO, IO io, f64 number):
 IO write(type IO, IO io, bool b):
     write(io, "true") if b else write(io, "false")
 
+type ListFormat:
+    var items
+
 IO write(type IO, IO io, items...):
     write(io, item) for item in items
 

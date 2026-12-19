@@ -37,6 +37,7 @@ namespace clover {
         macro(Bool, bool, _, true, 0) \
         macro(Char, char, _, true, 0) \
         macro(AnyType, anyType, any, true, 0) \
+        macro(Hole, hole, hole, true, 0) \
         macro(Wildcard, wildcard, wildcard, true, 0) /* Used in paths to indicate a glob. */ \
         macro(ResolvedFunction, resolvedFunction, resolved_function, true, 0) /* Encodes function index in symbol. */ \
         macro(ResolvedOverloads, resolvedOverloads, resolved_overloads, true, 0) /* Encodes overloads index in symbol. */ \
@@ -103,6 +104,7 @@ namespace clover {
         macro(NewArray, newArray, new_array, false, 1) \
         macro(Del, del, del, false, 1) \
         macro(DelExpr, delExpr, del_expr, false, -1) /* Returns its first operand, but additionally deletes a variadic number of additional variables. */ \
+        macro(EnsureFunction, ensureFunction, ensure_function, false, 1) /* Used when taking the value of a resolved function outside of a call. */ \
         \
         /* Aggregates */ \
         macro(Call, call, call, false, -1) \
@@ -145,6 +147,7 @@ namespace clover {
         /* Declarations */ \
         macro(VarDecl, varDecl, var, false, 3) /* Type? Name Init? */ \
         macro(FunDecl, funDecl, fun, false, 5) /* Type? Name ArgsTuple Raises? Body */ \
+        macro(Lambda, lambda, lambda, false, 2) /* Interstitial construct that expands to a Do during scope resolution. */ \
         macro(GenericFunDecl, genericFunDecl, generic_fun, false, 5) /* Type? Link? ArgsTuple Raises? Body */ \
         macro(ConstVarDecl, constVarDecl, const_var, false, 2) \
         macro(ConstFunDecl, constFunDecl, const_fun, false, 3) \
@@ -1140,8 +1143,7 @@ namespace clover {
         NodeIndex decl;
         u32 index, globalIndex;
         TypeIndex typeIndex = InvalidType;
-        Symbol name, mangledName = InvalidSymbol, closureVar = InvalidSymbol;
-        u32 localIndex;
+        Symbol name, mangledName = InvalidSymbol;
         vec<VariableInfo, 8> locals;
         vec<ConstInfo, 8> constants;
         map<ConstOriginKey, u32> importedConstants;
@@ -1155,6 +1157,7 @@ namespace clover {
         Scope* methodScope = nullptr; // Only used for generic function instantiations, necessary to mangle the final symbol.
         SignatureKey initialKey;
         Intrinsic intrinsic;
+        u32 jasmineClosureVar;
 
         // Type expressions we need to resolve after constant evaluation.
         vec<NodeIndex> typesThatNeedConst;
@@ -1251,6 +1254,8 @@ namespace clover {
             captures.push({ locals.size() - 1, type, false });
             return Local(locals.size() - 1);
         }
+
+        inline void markCaptureByRef(u32 capture);
 
         inline Local addTemp(TypeIndex type);
 
@@ -1628,7 +1633,7 @@ namespace clover {
 
         // Which instantiated generic functions should have their code be
         // generated as part of this module.
-        vec<Function*> instantiationsToGenerate;
+        ::set<Function*> instantiationsToGenerate;
 
         // Type expressions we need to resolve after constant evaluation.
         vec<NodeIndex> typesThatNeedConst;
@@ -1699,6 +1704,7 @@ namespace clover {
                         return Constant::IntConst(ast.inlineSigned);
                     else
                         return constantList[ast.constantIndex];
+                case ASTWord::Hole:
                 case ASTWord::Unsigned:
                     if (ast.isInline)
                         return Constant::UnsignedConst(ast.inlineUnsigned);
@@ -1773,7 +1779,7 @@ namespace clover {
                     assert(kind == ASTKind::Int);
                     break;
                 case Constant::Unsigned:
-                    assert(kind == ASTKind::Unsigned);
+                    assert(kind == ASTKind::Unsigned || kind == ASTKind::Hole);
                     break;
                 case Constant::Float:
                     assert(kind == ASTKind::Float);
@@ -1826,7 +1832,6 @@ namespace clover {
         inline AST addLeaf(ASTKind kind, Function* const& function) {
             assert(kind == ASTKind::ResolvedFunction);
             assert(nodeScopes.size() != 0); // Should only be producing these after scope resolution.
-            assert(nodeTypes.size() != 0); // Should only be producing these after scope resolution.
             ASTWord ast;
             ast.kind = kind;
             auto internResult = tryIntern(Constant::UnsignedConst(functionIndex(function)));
@@ -1838,7 +1843,6 @@ namespace clover {
         inline AST addLeaf(ASTKind kind, Overloads* const& overloads) {
             assert(kind == ASTKind::ResolvedOverloads);
             assert(nodeScopes.size() != 0); // Should only be producing these after scope resolution.
-            assert(nodeTypes.size() != 0); // Should only be producing these after scope resolution.
             ASTWord ast;
             ast.kind = kind;
             auto internResult = tryIntern(Constant::UnsignedConst(overloadIndex(overloads)));
@@ -2863,6 +2867,20 @@ namespace clover {
         globalIndex = compilation->numFunctions ++;
     }
 
+    inline void Function::markCaptureByRef(u32 capture) {
+        captures[capture].byRef = true;
+        const auto& info = locals[captures[capture].index];
+        if (info.expand(module).kind == VariableKind::Capture) {
+            Scope* defScope = module->scopes[info.defScope];
+            Function* parent = defScope->function;
+            for (u32 i = 0; i < parent->captures.size(); i ++) if (parent->captures[i].index == info.index) {
+                parent->markCaptureByRef(i);
+                return;
+            }
+            unreachable("Couldn't find captured variable in parent function.");
+        }
+    }
+
     inline bool isIdentifier(AST ast) {
         return ast.kind() == ASTKind::Ident || ast.kind() == ASTKind::Literal;
     }
@@ -2884,8 +2902,10 @@ namespace clover {
         AST nameNode = module->node(decl).child(1);
         if (nameNode.kind() == ASTKind::GetField)
             nameNode = nameNode.child(1);
-        assert(isIdentifier(nameNode));
-        name = nameNode.symbol();
+        if (isIdentifier(nameNode))
+            name = nameNode.symbol();
+        else
+            name = InvalidSymbol;
         isConst = module->node(decl).kind() == ASTKind::ConstFunDecl;
         globalIndex = module->compilation->numFunctions ++;
     }
@@ -2910,7 +2930,6 @@ namespace clover {
         info.functionIndex = module->functionIndex(function);
         info.type = function->typeIndex;
         info.name = function->name;
-        function->localIndex = locals.size();
         locals.push(info);
         return Local(locals.size() - 1);
     }
@@ -3037,7 +3056,7 @@ namespace clover {
     }
 
     inline u64 AST::uintConst() const {
-        assert(kind() == ASTKind::Unsigned);
+        assert(kind() == ASTKind::Unsigned || kind() == ASTKind::Hole);
         return module->valueOf(firstWord()).intConst;
     }
 
@@ -3573,11 +3592,17 @@ namespace clover {
                 if (shouldPrintType)
                     io = format(io, typeColor, ":", module->type(ast.varInfo(parent.scope()->function).type), typeReset);
                 return io;
-            case ASTKind::Capture:
-                io = format(io, '^', module->str(ast.varInfo(parent.scope()->function).name), '/', ast.variable());
+            case ASTKind::Capture: {
+                auto capture = parent.scope()->function->captures[ast.variable()];
+                auto index = capture.index;
+                const auto* info = &parent.scope()->function->locals[index].expand(module);
+                while (info->kind == VariableKind::Capture)
+                    info = &info->expand(module);
+                io = format(io, capture.byRef ? "^&" : "^", module->str(info->name), '/', ast.variable());
                 if (shouldPrintType)
-                    io = format(io, typeColor, ":", module->type(ast.varInfo(parent.scope()->function).type), typeReset);
+                    io = format(io, typeColor, ":", module->type(info->type), typeReset);
                 return io;
+            }
             case ASTKind::Global:
             case ASTKind::GlobalTypename:
                 io = format(io, module->str(ast.varInfo().name));
@@ -3589,9 +3614,10 @@ namespace clover {
             case ASTKind::Const:
             case ASTKind::GlobalConst:
                 return format(io, "const#", ast.constId());
+            case ASTKind::Hole:
+                return format(io, '?', ast.uintConst());
             case ASTKind::ResolvedFunction:
-                io = format(io, module->str(ast.resolvedFunction()->name));
-                io = format(io, '/', ast.module->functionIndex(ast.resolvedFunction()));
+                io = format(io, ast.resolvedFunction(), '/', ast.module->functionIndex(ast.resolvedFunction()));
                 if (shouldPrintType && ast.resolvedFunction()->typeIndex != InvalidType)
                     io = format(io, typeColor, ":", ast.resolvedFunction()->type(), typeReset);
                 return io;
@@ -3712,6 +3738,13 @@ namespace clover {
     template<typename IO, typename Format = Formatter<IO>>
     inline IO format_impl(IO io, const Multiline& ast) {
         return format_tree_to(io, AST(), ast.ast, 0, true, -1);
+    }
+
+    template<typename IO, typename Format = Formatter<IO>>
+    inline IO format_impl(IO io, Function* const& func) {
+        if (func->name == InvalidSymbol)
+            return format(io, "<fun", func->globalIndex, '>');
+        return format(io, func->module->str(func->name));
     }
 
     struct ASTWithPos {

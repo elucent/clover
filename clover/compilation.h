@@ -354,6 +354,7 @@ namespace clover {
         macro(PunctuatorRightBracket, "]") \
         macro(PunctuatorLeftBrace, "{") \
         macro(PunctuatorRightBrace, "}") \
+        macro(PunctuatorQuestion, "?") \
         macro(OperatorAdd, "+") \
         macro(OperatorSub, "-") \
         macro(OperatorMul, "*") \

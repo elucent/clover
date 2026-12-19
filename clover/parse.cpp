@@ -48,6 +48,9 @@ namespace clover {
         // we return fake new indent tokens.
         u32 impliedIndents = 0;
 
+        // Number of holes in the current expression.
+        vec<u32, 4> holesStack;
+
         bool justParsedLine;
 
         constexpr static u64 SkipIfEnclosedMask
@@ -56,7 +59,9 @@ namespace clover {
             | 1ull << WhitespaceNewline;
 
         inline TokenVisitor(Module* module_in, const vec<Token, 32>& tokens_in):
-            module(module_in), tokens(tokens_in), offset(0), dedentsToIgnore(0), impliedIndents(0), justParsedLine(false) {}
+            module(module_in), tokens(tokens_in), offset(0), dedentsToIgnore(0), impliedIndents(0), justParsedLine(false) {
+            holesStack.push(0);
+        }
 
         IndexedToken peek() const {
             if UNLIKELY(offset >= tokens.size())
@@ -122,6 +127,22 @@ namespace clover {
             return next;
         }
 
+        u32 nextHole() {
+            return holesStack.back() ++;
+        }
+
+        u32 holes() const {
+            return holesStack.back();
+        }
+
+        void pushHoles() {
+            holesStack.push(0);
+        }
+
+        u32 popHoles() {
+            return holesStack.pop();
+        }
+
         void readUpTo(Symbol tok) {
             readUpToAndIncluding(tok);
             read();
@@ -171,6 +192,7 @@ namespace clover {
 
     IndexedAST parsePrimaryNoSuffix(Module* module, TokenVisitor& visitor);
     IndexedAST parsePrimary(Module* module, TokenVisitor& visitor, PermittedSuffixes suffixes);
+    IndexedAST parsePartialExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence = 0, bool couldBeStatement = false);
     IndexedAST parseExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence = 0, bool couldBeStatement = false);
     IndexedAST parseExpressionOrJuxtaposition(Module* module, TokenVisitor& visitor, bool allowMultiple, bool allowFunction, bool allowInitializer, bool couldBeStatement);
     IndexedAST parseStatementInitial(Module* module, TokenVisitor& visitor);
@@ -279,6 +301,44 @@ namespace clover {
             i ++;
         }
         return module->sym((const_slice<i8>)v).symbol;
+    }
+
+    bool isParameterName(IndexedAST ast) {
+        return isIdentifier(ast) || (ast.kind() == ASTKind::Splat && isIdentifier(ast.indexedChild(0)));
+    }
+
+    void expandHoles(IndexedAST ast, const vec<IndexedAST>& args) {
+        if (ast.isLeaf())
+            return;
+        for (u32 i = 0; i < ast.arity(); i ++) {
+            if (ast.child(i).kind() == ASTKind::Hole)
+                ast.setChild(i, args[ast.child(i).uintConst()].child(1));
+            else
+                expandHoles(ast.indexedChild(i), args);
+        }
+    }
+
+    IndexedAST expandPossibleHoles(Module* module, TokenVisitor& visitor, IndexedAST ast) {
+        auto holes = visitor.popHoles();
+        if (!holes)
+            return ast;
+        if (holes == 1 && ast.kind() == ASTKind::Hole) {
+            // Singular holes aren't allowed, they're implicitly a part of the enclosing expression.
+            ast.setUintConst(visitor.nextHole());
+            return ast;
+        }
+        vec<IndexedAST> args;
+        array<i8, 64> buffer;
+        for (u32 i = 0; i < holes; i ++) {
+            auto name = prints(buffer, ".a", i);
+            args.push(module->addInitial(ASTKind::VarDecl, ast.origin(), Missing, module->add(ASTKind::Ident, Identifier(module->sym(name))).withOrigin(ast.origin()), Missing));
+        }
+        expandHoles(ast, args);
+        return module->addInitial(ASTKind::Lambda, ast.origin(),
+            module->addInitial(ASTKind::FunDecl, ast.origin(), Missing, Missing,
+                module->addInitial(ASTKind::Tuple, ast.origin(), args),
+                Missing, ast),
+            Missing);
     }
 
     // Expressions are organized into the following abstract grammar:
@@ -507,6 +567,39 @@ namespace clover {
                 error(module, token, "Unexpected indentation.");
                 visitor.readUpToAndIncluding(WhitespaceNewline);
                 return module->add(ASTKind::Error).positionless();
+            case KeywordFun: {
+                visitor.read();
+                vec<IndexedAST> params;
+                while (visitor.peek().token != PunctuatorColon) {
+                    if (visitor.done()) {
+                        error(module, visitor.last(), "Expected colon ':' in anonymous function expression.");
+                        return module->add(ASTKind::Error).positionless();
+                    }
+                    auto param = parseExpressionOrJuxtaposition(module, visitor, false, false, false, false);
+                    if (isParameterName(param))
+                        params.push(module->addInitial(ASTKind::VarDecl, origin(param), Missing, param, Missing));
+                    else
+                        params.push(param);
+                    if (visitor.peek().token == PunctuatorComma)
+                        visitor.read();
+                    else if (visitor.peek().token != PunctuatorColon) {
+                        error(module, visitor.peek(), "Expected comma ',' or colon ':' between parameters of anonymous function expression.");
+                        return module->add(ASTKind::Error).positionless();
+                    }
+                }
+
+                assert(visitor.peek().token == PunctuatorColon);
+                visitor.read();
+                IndexedAST body = parseInlineStatement(module, visitor);
+                return module->addInitial(ASTKind::Lambda, origin(token, body),
+                    module->addInitial(ASTKind::FunDecl, origin(token, body), Missing, Missing,
+                        module->addInitial(ASTKind::Tuple, params.size() ? origin(params[0], params.back()) : origin(body, body), params),
+                        Missing, body),
+                    Missing);
+            }
+            case PunctuatorQuestion:
+                visitor.read();
+                return module->add(ASTKind::Hole, Constant::UnsignedConst(visitor.nextHole())).withOrigin(token);
             default:
                 error(module, token, "Unexpected token '", TokenFormat(module, token), "'.");
                 visitor.read();
@@ -640,6 +733,7 @@ namespace clover {
                         return ast;
                     }
                     visitor.ignoreWhitespace(token.pos);
+                    visitor.pushHoles();
                     auto lparen = visitor.read();
                     ASTKind callKind = ast.kind() == ASTKind::GetField ? ASTKind::CallMethod : ASTKind::Call;
                     vec<IndexedAST> arguments;
@@ -650,6 +744,7 @@ namespace clover {
                     }
                     if (visitor.peek().token == PunctuatorRightParen) {
                         visitor.stopIgnoringWhitespace();
+                        visitor.popHoles();
                         auto rparen = visitor.read();
                         ast = module->addInitial(callKind, origin(callKind == ASTKind::CallMethod ? arguments[0] : function, rparen), function, arguments);
                         break;
@@ -697,8 +792,10 @@ namespace clover {
                                 init = parseExpression(module, visitor);
                             }
                             argument = module->addInitial(ASTKind::ConstVarDecl, origin(token, init.missing() ? name : init), type, name, init);
-                        } else
-                            argument = parseExpressionOrJuxtaposition(module, visitor, false, true, true, false);
+                        } else {
+                            visitor.pushHoles();
+                            argument = expandPossibleHoles(module, visitor, parseExpressionOrJuxtaposition(module, visitor, false, true, true, false));
+                        }
                         if (visitor.peek().token == PunctuatorColon) {
                             visitor.read();
                             if (!isIdentifier(argument) && argument.kind() != ASTKind::Missing)
@@ -1412,7 +1509,7 @@ namespace clover {
         return module->addInitial(ASTKind::Do, origin(newline, items.back()), items);
     }
 
-    IndexedAST parseExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence, bool couldBeStatement) {
+    IndexedAST parsePartialExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence, bool couldBeStatement) {
         IndexedAST ast = parsePostfix(module, visitor);
         auto possibleOp = getBinaryOperator(module, visitor, false, couldBeStatement);
         IndexedToken op = possibleOp.first;
@@ -1437,6 +1534,11 @@ namespace clover {
         return ast;
     }
 
+    IndexedAST parseExpression(Module* module, TokenVisitor& visitor, u32 minPrecedence, bool couldBeStatement) {
+        visitor.pushHoles();
+        return expandPossibleHoles(module, visitor, parsePartialExpression(module, visitor, minPrecedence, couldBeStatement));
+    }
+
     IndexedAST parseParameterName(Module* module, TokenVisitor& visitor) {
         IndexedAST name = parseIdentifier(module, visitor);
         if (visitor.peek().token == OperatorEllipsis) {
@@ -1446,13 +1548,10 @@ namespace clover {
         return name;
     }
 
-    bool isParameterName(IndexedAST ast) {
-        return isIdentifier(ast) || (ast.kind() == ASTKind::Splat && isIdentifier(ast.indexedChild(0)));
-    }
-
     IndexedAST parseParameterTuple(Module* module, TokenVisitor& visitor, bool typeLevel) {
         assert(visitor.peek().token == PunctuatorLeftParen);
         visitor.ignoreWhitespace(visitor.peek().pos);
+        visitor.pushHoles();
         auto paren = visitor.read();
 
         vec<IndexedAST> parameters;
@@ -1542,6 +1641,7 @@ namespace clover {
         }
         IndexedToken rparen;
         visitor.stopIgnoringWhitespace();
+        visitor.popHoles();
         if UNLIKELY(visitor.done())
             error(module, visitor.last().pos, "Unexpected end of file parsing parameter list.");
         else if UNLIKELY(visitor.peek().token != PunctuatorRightParen) {
@@ -1735,7 +1835,7 @@ namespace clover {
 
         Token token = visitor.peek();
 
-        if (token.token == PunctuatorColon || token.token == KeywordRaises || token.token == PunctuatorComma) {
+        if (token.token == PunctuatorColon || token.token == KeywordRaises || (token.token == PunctuatorComma && allowMultiple)) {
             IndexedAST possibleDecl = ast;
             while (possibleDecl.kind() == ASTKind::OwnType || possibleDecl.kind() == ASTKind::UninitType)
                 possibleDecl = ast.indexedChild(0);

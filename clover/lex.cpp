@@ -531,6 +531,10 @@ namespace clover {
                         }
                     }
                     break;
+                case '?':
+                    tokens.push({ PunctuatorQuestion, pos });
+                    visitor.read();
+                    break;
                 case ',':
                     tokens.push({ PunctuatorComma, pos });
                     visitor.read();

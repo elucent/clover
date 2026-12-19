@@ -83,6 +83,7 @@ namespace clover {
             struct { Kind : KindBits; u32 : 1; u32 hasSlice : 1; u32 hasPtr : 1; TypeIndex typeBound : 24; };
             struct { Kind : KindBits; u32 markedEqual : 1; u32 hasOwner : 1; u32 hasOwnPtr : 1; TypeIndex : 24; };
             struct { u32 typeParamCount : 8; u32 genericIndex : 24; };
+            struct { u32 : 8; u32 isVariadic : 1; u32 parameterCount : 23; };
             struct { Kind : KindBits; u32 : 1; u32 isCase : 1; u32 isGenericInst : 1; u32 fieldCount : 24; };
             struct { u32 extLength; };
             struct { u32 name; };
@@ -625,6 +626,7 @@ namespace clover {
         inline u32 knownFunctionIndex() const;
         inline Function* knownFunction() const;
         inline bool isOwn() const;
+        inline bool isVariadic() const;
         inline bool operator==(FunctionType other) const;
         inline bool contains(TypeIndex type) const;
         inline u64 hash() const;
@@ -647,7 +649,7 @@ namespace clover {
         Type returnType;
         vec<Field, 8> parameterTypes;
         Function* function;
-        bool isOwn = false;
+        bool isOwn = false, isVariadic = false;
 
         template<typename... Args>
         inline FunctionBuilder(TypeSystem* types_in, TypeIndex returnType_in, const Args&... args):
@@ -689,6 +691,10 @@ namespace clover {
             assert(!(traits & Uninit));
             if (traits & Own)
                 isOwn = true;
+        }
+
+        inline void setVariadic() {
+            isVariadic = true;
         }
 
         inline void setUnowned() {
@@ -1813,7 +1819,8 @@ namespace clover {
             }
             word.isOwn = builder.isOwn;
             word.knownFunction = !!builder.function;
-            word.fieldCount = builder.parameterTypes.size();
+            word.isVariadic = builder.isVariadic;
+            word.parameterCount = builder.parameterTypes.size();
             sys.words.push(word);
 
             TypeWord returnType;
@@ -2950,7 +2957,7 @@ namespace clover {
         if (ak == TypeKind::Var) {
             Type rec = leastCommonSupertype(a.asVar().lowerBound(), b, constraints, mode);
             if (rec) {
-                a.asVar().setLowerBound(rec);
+                a.asVar().setLowerBound(lowerBound(rec));
                 return a;
             }
             return types->invalidType();
@@ -2958,7 +2965,7 @@ namespace clover {
         if (bk == TypeKind::Var) {
             Type rec = leastCommonSupertype(a, b.asVar().lowerBound(), constraints, mode);
             if (rec) {
-                b.asVar().setLowerBound(rec);
+                b.asVar().setLowerBound(lowerBound(rec));
                 return b;
             }
             return types->invalidType();
@@ -3051,14 +3058,16 @@ namespace clover {
             // a non-known function with that signature.
             if (afun.parameterCount() != bfun.parameterCount())
                 return types->invalidType();
-            if (afun.returnType() != bfun.returnType())
-                return types->invalidType();
-            for (u32 i = 0; i < afun.parameterCount(); i ++)
-                if (afun.parameterType(i) != bfun.parameterType(i))
-                    return types->invalidType();
-            FunctionBuilder func(types, afun.returnType());
-            for (u32 i = 0; i < afun.parameterCount(); i ++)
-                func.addParameter(afun.parameterType(i));
+            auto ret = leastCommonSupertype(afun.returnType(), bfun.returnType(), constraints, mode | flags);
+            if (!ret)
+                return ret;
+            FunctionBuilder func(types, ret);
+            for (u32 i = 0; i < afun.parameterCount(); i ++) {
+                auto param = leastCommonSupertype(afun.parameterType(i), bfun.parameterType(i), constraints, mode | flags);
+                if (!param)
+                    return param;
+                func.addParameter(param);
+            }
             if (afun.isOwn() && bfun.isOwn())
                 func.setOwned();
             return types->encode<TypeKind::Function>(func);
@@ -3680,7 +3689,7 @@ namespace clover {
     // FunctionType
 
     inline u32 FunctionType::parameterCount() const {
-        return firstWord().fieldCount;
+        return firstWord().parameterCount;
     }
 
     inline TypeIndex FunctionType::returnTypeIndex() const {
@@ -3734,10 +3743,16 @@ namespace clover {
         return firstWord().isOwn;
     }
 
+    inline bool FunctionType::isVariadic() const {
+        return firstWord().isVariadic;
+    }
+
     inline bool FunctionType::operator==(FunctionType other) const {
         if (isKnownFunction() != other.isKnownFunction())
             return false;
         if (isOwn() != other.isOwn())
+            return false;
+        if (isVariadic() != other.isVariadic())
             return false;
         if (parameterCount() != other.parameterCount())
             return false;
@@ -3771,6 +3786,7 @@ namespace clover {
     inline u64 FunctionType::hash() const {
         u64 h = kindHash();
         h = mixHash(h, intHash(isOwn()));
+        h = mixHash(h, intHash(isVariadic()));
         h = mixHash(h, intHash(isKnownFunction()));
         h = mixHash(h, intHash(parameterCount()));
         h = mixHash(h, clover::hash(returnType()));
@@ -3794,7 +3810,7 @@ namespace clover {
         UnifyResult result = UnifySuccess;
 
         const auto& fun = other.asFunc();
-        if (fun.parameterCount() != parameterCount())
+        if (parameterCount() < fun.parameterCount() || (parameterCount() > fun.parameterCount() && !fun.isVariadic()))
             return UnifyFailure;
 
         // Known function types can only upcast to non-known function types.
@@ -3815,8 +3831,9 @@ namespace clover {
             || !fun.returnType().unifyOnto(returnType(), constraints, mode))
             return UnifyFailure;
         for (u32 i = 0; i < parameterCount(); i ++) {
-            result &= parameterType(i).unifyOnto(fun.parameterType(i), constraints, mode);
-            result &= fun.parameterType(i).unifyOnto(parameterType(i), constraints, mode);
+            Type type = i > fun.parameterCount() ? fun.parameterType(fun.parameterCount() - 1) : fun.parameterType(i);
+            result &= parameterType(i).unifyOnto(type, constraints, mode);
+            result &= type.unifyOnto(parameterType(i), constraints, mode);
             if (!result)
                 return result;
         }
@@ -3828,6 +3845,8 @@ namespace clover {
         FunctionBuilder builder = isKnownFunction() ? FunctionBuilder(types, knownFunction(), ret) : FunctionBuilder(types, ret);
         if (isOwn())
             builder.setOwned();
+        if (isVariadic())
+            builder.setVariadic();
         bool nonTrivial = ret.index != returnTypeIndex();
         for (u32 i = 0; i < parameterCount(); i ++) {
             Type param = parameterType(i).cloneExpand();
@@ -4836,9 +4855,11 @@ namespace clover {
             if (type.parameterHasName(i))
                 io = format(io, ' ', type.types->symbols->get(type.parameterName(i).symbol));
         }
+        if (type.isVariadic())
+            io = format(io, "...");
         io = format(io, ')');
         if (type.isKnownFunction())
-            io = format(io, '@', type.types->compilation->str(functionName(type.knownFunction())), '/', functionIndex(type.knownFunction()));
+            io = format(io, '@', type.knownFunction(), '/', functionIndex(type.knownFunction()));
         return io;
     }
 
