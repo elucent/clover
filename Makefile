@@ -214,7 +214,7 @@ libclrt.a-debug: $(DEBUG_MANIFEST) $(RT_DEBUG_HEADERS) $(UTIL_DEBUG_HEADERS) $(A
 	ar -rcs $(DEBUG_BUILD)/$(CLOVER_PATH)/libclrt.a $(RT_DEBUG_OBJS) $(DEBUG_BUILD)/util/init.o $(DEBUG_BUILD)/util/io.o $(DEBUG_BUILD)/util/elumalloc.o $(DEBUG_BUILD)/util/utf.o $(DEBUG_BUILD)/clover/std/clrt.o
 
 libclrt.a-release: $(RELEASE_MANIFEST) $(RT_RELEASE_HEADERS) $(UTIL_RELEASE_HEADERS) $(ASM_RELEASE_HEADERS) $(JASMINE_RELEASE_HEADERS) $(CLOVER_RELEASE_HEADERS) $(RT_RELEASE_OBJS) $(RELEASE_BUILD)/util/init.o $(RELEASE_BUILD)/util/io.o $(RELEASE_BUILD)/util/elumalloc.o $(RELEASE_BUILD)/clover/std/clrt.o
-	ar -rcs $(RELEASE_BUILD)/$(CLOVER_PATH)/libclrt.a $(RT_RELEASE_OBJS) $(RELEASE_BUILD)/util/init.o $(RELEASE_BUILD)/util/io.o $(RELEASE_BUILD)/util/elumalloc.o $(DEBUG_BUILD)/util/utf.o $(RELEASE_BUILD)/clover/std/clrt.o
+	ar -rcs $(RELEASE_BUILD)/$(CLOVER_PATH)/libclrt.a $(RT_RELEASE_OBJS) $(RELEASE_BUILD)/util/init.o $(RELEASE_BUILD)/util/io.o $(RELEASE_BUILD)/util/elumalloc.o $(RELEASE_BUILD)/util/utf.o $(RELEASE_BUILD)/clover/std/clrt.o
 
 libsrctest.a-debug: $(DEBUG_MANIFEST) $(RT_DEBUG_HEADERS) $(UTIL_DEBUG_HEADERS) $(RT_DEBUG_OBJS) $(DEBUG_BUILD)/util/init.o $(DEBUG_BUILD)/util/io.o $(DEBUG_BUILD)/util/elumalloc.o $(DEBUG_BUILD)/util/utf.o $(DEBUG_BUILD)/clover/test/libsrctest.o
 	ar -rcs $(DEBUG_BUILD)/$(CLOVER_PATH)/libsrctest.a $(RT_DEBUG_OBJS) $(DEBUG_BUILD)/util/init.o $(DEBUG_BUILD)/util/io.o $(DEBUG_BUILD)/util/elumalloc.o $(DEBUG_BUILD)/util/utf.o $(DEBUG_BUILD)/clover/test/libsrctest.o

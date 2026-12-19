@@ -798,17 +798,19 @@ namespace clover {
             if (!function->constants.size())
                 return Value();
             value = makeArrayWithLength(function->constants.size());
-            for (const auto& [i, info] : enumerate(function->constants)) {
+            for (auto i : indices(function->constants)) {
+                ConstInfo& info = function->constants[i];
                 Scope* origin = info.origin;
-                if (origin->function == function) {
+                if (origin && origin->function == function) {
                     // Default to undefined.
                     set(value, boxUnsigned(i), Value());
-                } else if (origin->module == module) {
+                } else if (origin && origin->module == module) {
                     // Our ConstInfo stores the index of the correct value in
                     // an outer scope in this module. Since it's an outer
                     // scope, it should be populated by now.
                     Value outer = origin->function ? origin->function->constants[info.value.u].value : origin->module->globalConstants[info.value.u].value;
                     info.value = outer;
+                    info.origin = nullptr;
                     set(value, boxUnsigned(i), outer);
                 } else {
                     // This is a value from some other module, who knows where
@@ -826,7 +828,7 @@ namespace clover {
             value = makeArrayWithLength(module->globalConstants.size());
             for (const auto& [i, info] : enumerate(module->globalConstants)) {
                 Scope* origin = info.origin;
-                if (origin->module == module) {
+                if (origin && origin->module == module) {
                     // Default to undefined.
                     set(value, boxUnsigned(i), Value());
                 } else
@@ -855,8 +857,11 @@ namespace clover {
     void finalizeConstants(Module* module, Function* function, Value env) {
         if (env.kind() == Value::Undefined)
             return;
-        for (u32 i = 0; i < env.getObj().indices->length; i ++)
-            (function ? function->constants[i] : module->globalConstants[i]).value = get(env, boxUnsigned(i));
+        for (u32 i = 0; i < env.getObj().indices->length; i ++) {
+            auto& info = function ? function->constants[i] : module->globalConstants[i];
+            info.origin = nullptr;
+            info.value = get(env, boxUnsigned(i));
+        }
     }
 
     Evaluation infer(InferenceContext& ctx, Function* function, AST ast);
