@@ -35,12 +35,34 @@ for srctest in sys.argv[1:len(sys.argv)-1]:
                 files[file][current] = []
                 expected[file][current] = []
             else:
+                # Sloppily try and eliminate hashes that appear in string and character literals.
+                delims = []
+                origline = line
+                if (line.find("#") != -1):
+                    for i in range(len(line)):
+                        if line[i] == '"':
+                            if len(delims) and delims[-1] == '"':
+                                delims.pop()
+                            else:
+                                delims.append('"')
+                        if line[i] == "'":
+                            if len(delims) and delims[-1] == "'":
+                                delims.pop()
+                            else:
+                                delims.append("'")
+                        if len(delims) and line[i] == '#':
+                            print("transformed " + line + " into ", end="")
+                            line = line[:i] + '_' + line[i+1:]
+                            print(line + " with delims = " + str(delims))
+                        elif line[i] == '#':
+                            break
+
                 if current is None:
-                    common.append(line)
+                    common.append(origline)
                     if line.find("#") != -1:
                         common_expected.append(line[line.find("#") + 1:].lstrip())
                 else:
-                    files[file][current].append(line)
+                    files[file][current].append(origline)
                     if line.find("#") != -1:
                         expected[file][current].append(line[line.find("#") + 1:].lstrip())
         if len(files[file]) == 0:
