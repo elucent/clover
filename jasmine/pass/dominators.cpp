@@ -10,7 +10,7 @@ namespace jasmine {
 
         auto& idoms = dominators.idoms;
         idoms.expandTo(fn.blockList.size(), -1);
-        for (Block block : fn.blocks()) if (block.predecessorIndices().size() == 0) {
+        for (Block block : fn.blocks()) {
             idoms[block.index()] = block.index(); // Should handle both the entrypoint and any unreachable blocks.
         }
 

@@ -101,7 +101,7 @@ inline u64 mixHash(u64 a, u64 b) {
 // Open-addressed general-purpose hash table based on robin-hood hashing, with a
 // fixed stack-allocated buffer of N elements.
 template<typename T, i32 N = 8>
-class set {
+struct set {
     enum bucket_status : u8 {
         FILLED, EMPTY, GHOST
     };
@@ -187,7 +187,6 @@ class set {
             return ShouldLinearSearch && capacity <= LinearSearchLimit;
         }
     };
-private:
     memory mem;
     u64 nelts;
     u8 fixed[N * SIZE_MUL];
@@ -270,7 +269,7 @@ public:
     class const_iterator {
         const memory* m;
         u32 ptr = 0, end = 0;
-        friend class set;
+        friend struct set;
     public:
         const_iterator(const memory* m_in, u32 ptr_in, u32 end_in):
             m(m_in), ptr(ptr_in), end(end_in) {
@@ -310,7 +309,7 @@ public:
     class iterator {
         memory* m;
         u32 ptr = 0, end = 0;
-        friend class set;
+        friend struct set;
     public:
         iterator(memory* m_in, u32 ptr_in, u32 end_in):
             m(m_in), ptr(ptr_in), end(end_in) {
@@ -384,19 +383,22 @@ public:
         nelts = 0;
     }
 
-    NOINLINE void insert(const T& t, u64 h) {
+    struct InsertionPoint {
+        T* pointer;
+        bool isNew;
+    };
+
+    InsertionPoint tryInsert(const T& k, u64 h) {
         if (mem.isLinearSearched()) {
             if (nelts >= mem.capacity)
                 grow();
             else if (mem.isLinearSearched()) {
-                for (u32 i = 0; i < nelts; i ++) if (t == mem.linearValues()[i]) {
+                for (u32 i = 0; i < nelts; i ++) if (k == mem.linearValues()[i]) {
                     // Like below, we do a potentially redundant write to
                     // allow updating old entries.
-                    mem.linearValues()[i] = t;
-                    return;
+                    return { &mem.linearValues()[i], false };
                 }
-                new(mem.linearValues() + nelts ++) T(t);
-                return;
+                return { mem.linearValues() + nelts ++, true };
             }
         }
 
@@ -404,37 +406,79 @@ public:
             lookups ++;
         #endif
 
-        if (mem.capacity * 5 < (nelts + 1) * 10)
+        if (mem.capacity * 7 < (nelts + 1) * 10)
             grow();
         u64 dist = 0;
         u64 mask = mem.capacity - 1;
         u64 i = h & mask;
-        T item = t;
+        T item = k;
+        InsertionPoint result;
         while (true) {
             #if COLLECT_HASH_INFO
                 scans ++;
             #endif
 
-            if (mem.status(i)) {
-                mem.fill(i, item, h);
+            if (mem.status(i) != FILLED) {
                 ++ nelts;
-                return;
-            } else if (mem.hashbyte(i) == u8(h >> 24) && mem.values()[i] == item) {
-                mem.fill(i, item, h); // potentially redundant assignment allows for overwriting existing values
-                return;
-            } else {
-                u64 oh = hash(mem.values()[i]);
-                u64 other_dist = (i - oh) & mask;
-                if (other_dist < dist) {
-                    swap(item, mem.values()[i]);
-                    mem.hashbyte(i) = u8(h >> 24);
-                    h = oh;
-                    dist = other_dist;
-                }
+                mem.hashbyte(i) = u8(h >> 24);
+                mem.status(i) = FILLED;
+                return { &mem.values()[i], true };
+            } else if (mem.hashbyte(i) == u8(h >> 24) && mem.values()[i] == item)
+                return { &mem.values()[i], false };
+            else {
+                // u64 oh = hash(mem.values()[i]);
+                // u64 other_dist = (i - oh) & mask;
+                // if (other_dist < dist) {
+                //     swap(item, mem.values()[i]);
+                //     result = { &mem.values()[i], true };
+                //     mem.hashbyte(i) = u8(h >> 24);
+                //     h = oh;
+                //     dist = other_dist;
+                //     i = (i + 1) & mask;
+                //     ++ dist;
+                //     break;
+                // }
                 i = (i + 1) & mask;
                 ++ dist;
             }
         }
+        // while (true) {
+        //     #if COLLECT_HASH_INFO
+        //         scans ++;
+        //     #endif
+
+        //     if (mem.status(i) != bucket_status::FILLED) {
+        //         mem.fill(i, item, h);
+        //         ++ nelts;
+        //         return result;
+        //     } else if (mem.hashbyte(i) == u8(h >> 24) && mem.values()[i] == item) {
+        //         mem.fill(i, item, h); // potentially redundant assignment allows for overwriting existing values
+        //         return result;
+        //     } else {
+        //         u64 oh = hash(mem.values()[i]);
+        //         u64 other_dist = (i - oh) & mask;
+        //         if (other_dist < dist) {
+        //             swap(item, mem.values()[i]);
+        //             mem.hashbyte(i) = u8(h >> 24);
+        //             h = oh;
+        //             dist = other_dist;
+        //         }
+        //         i = (i + 1) & mask;
+        //         ++ dist;
+        //     }
+        // }
+    }
+
+    InsertionPoint tryInsert(const T& t) {
+        return tryInsert(t, hash(t));
+    }
+
+    void insert(const T& t, u64 h) {
+        auto point = tryInsert(t, h);
+        if (point.isNew)
+            new (point.pointer) T(t);
+        else
+            *point.pointer = t;
     }
 
     void insert(const T& t) {
@@ -501,10 +545,10 @@ public:
                 case EMPTY:
                     return end();
                 case GHOST: {
-                    u64 dist = (i - h) & mask;
-                    u64 oh = hash(mem.values()[i]);
-                    u64 other_dist = i - oh & mask;
-                    if (other_dist < dist) return end();
+                    // u64 dist = (i - h) & mask;
+                    // u64 oh = hash(mem.values()[i]);
+                    // u64 other_dist = i - oh & mask;
+                    // if (other_dist < dist) return end();
                     break;
                 }
                 case FILLED:
@@ -541,10 +585,10 @@ public:
                 case EMPTY:
                     return end();
                 case GHOST: {
-                    u64 dist = (i - h) & mask;
-                    u64 oh = hash(mem.values()[i]);
-                    u64 other_dist = i - oh & mask;
-                    if (other_dist < dist) return end();
+                    // u64 dist = (i - h) & mask;
+                    // u64 oh = hash(mem.values()[i]);
+                    // u64 other_dist = i - oh & mask;
+                    // if (other_dist < dist) return end();
                     break;
                 }
                 case FILLED:
@@ -577,6 +621,10 @@ class map : public set<entry<K, V>, N> {
 public:
     void put(const K& key, const V& value) {
         entryset::insert({ key, value });
+    }
+
+    entryset::InsertionPoint tryPut(const K& key, const V& value) {
+        return entryset::tryInsert({ key, value });
     }
 
     void erase(const K& key) {

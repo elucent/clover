@@ -3,6 +3,7 @@
 
 #include "rt/def.h"
 #include "util/vec.h"
+#include "util/hash.h"
 #include "util/io.h"
 
 u64 touint(const_slice<i8> str);

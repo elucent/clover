@@ -20,13 +20,15 @@ namespace jasmine {
         map<Symbol, u32> functionMap;
         PassContext passes;
         TypeContext types;
-        SymbolTable syms;
+        SymbolTable& syms;
         ValueTable values;
         ConstantTable constants;
         const TargetInterface* target;
+        bool hasOwnSymbolTable = false;
 
         Module(const i8* moduleName);
         Module(const_slice<i8> moduleName);
+        Module(const_slice<i8> moduleName, SymbolTable& syms_in);
         ~Module();
 
         Function& defineFunction(TypeIndex returnType, const i8* name, FunctionFlags flags);

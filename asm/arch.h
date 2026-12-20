@@ -816,10 +816,10 @@ struct Assembly {
         u32 syms = get<uleb>(io).value;
         for (u32 i = 0; i < syms; i ++) {
             u32 size = get<uleb>(io).value;
-            slice<i8> newString = { new i8[size], size };
+            own_slice<i8> newString(size);
             for (u32 j = 0; j < size; j ++) newString[j] = get<i8>(io);
-            symtab.strings.push(newString);
-            symtab.strtab.put(newString, i);
+            symtab.strings.push(move(newString));
+            symtab.strtab.put(symtab.strings.back(), i);
         }
 
         u32 ndefs = get<uleb>(io).value;

@@ -1499,15 +1499,15 @@ namespace clover {
                     return HandleType<Kind> { Type(this, typeList.size() - 1, typeList.back()) };
                 }
             }
-            auto it = typeSet.find(key);
-            if (it == typeSet.end()) {
-                typeSet.insert(key);
-                constraintNodes.push({});
-                return HandleType<Kind> { Type(this, typeList.size() - 1, typeList.back()) };
+            auto point = typeSet.tryInsert(key);
+            if (!point.isNew) {
+                typeList.pop();
+                words.trim(words.size() - t);
+                return HandleType<Kind> { Type (this, point.pointer->index, typeList[point.pointer->index]) };
             }
-            typeList.pop();
-            words.trim(words.size() - t);
-            return HandleType<Kind> { Type(this, it->index, typeList[it->index]) };
+            constraintNodes.push({});
+            *point.pointer = key;
+            return HandleType<Kind> { Type(this, typeList.size() - 1, typeList.back()) };
         }
 
         inline Type signedType(u32 bits) {

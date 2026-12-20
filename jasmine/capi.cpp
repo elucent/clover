@@ -18,6 +18,10 @@ JASMINE_EXPORT JasmineModule jasmine_create_module(const char* name, size_t name
     return JasmineModule { .handle = new jasmine::Module(const_slice<i8>{ name, (iword)name_length }) };
 }
 
+JASMINE_EXPORT JasmineModule jasmine_create_module_with_symbol_table(const char* name, size_t name_length, void* symbol_table) {
+    return JasmineModule { .handle = new jasmine::Module(const_slice<i8>{ name, (iword)name_length }, *(SymbolTable*)symbol_table) };
+}
+
 JASMINE_EXPORT void jasmine_destroy_module(JasmineModule module) {
     delete (jasmine::Module*)module.handle;
 }

@@ -186,10 +186,10 @@ namespace clover {
                 | 1ull << ('i' - 64) | 1ull << ('j' - 64) | 1ull << ('k' - 64) | 1ull << ('l' - 64) | 1ull << ('m' - 64) | 1ull << ('n' - 64) | 1ull << ('o' - 64)
                 | 1ull << ('p' - 64) | 1ull << ('q' - 64) | 1ull << ('r' - 64) | 1ull << ('s' - 64) | 1ull << ('t' - 64) | 1ull << ('u' - 64) | 1ull << ('v' - 64)
                 | 1ull << ('w' - 64) | 1ull << ('x' - 64) | 1ull << ('y' - 64) | 1ull << ('z' - 64);
-            if (next < 64)
-                return identifierMask1 & 1ull << next;
-            else
-                return identifierMask2 & 1ull << (next - 64);
+            u64 mask = identifierMask1;
+            if (next >= 64)
+                next -= 64, mask = identifierMask2;
+            return mask & (1ull << next);
         } else {
             rune r = visitor.peekUTF8();
             return utf8_is_letter(r)

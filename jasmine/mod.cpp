@@ -12,7 +12,12 @@ namespace jasmine {
         Module(cstring(moduleName)) {}
 
     Module::Module(const_slice<i8> moduleName):
-        values(this) {
+        Module(moduleName, *new SymbolTable) {
+        hasOwnSymbolTable = true;
+    }
+
+    Module::Module(const_slice<i8> moduleName, SymbolTable& syms_in):
+        syms(syms_in), values(this) {
         ensureInited();
         if (config::printJasmineAssembly) {
             using Target = Compose<Printer<DefaultTarget>, DefaultTarget>;
@@ -30,6 +35,8 @@ namespace jasmine {
     Module::~Module() {
         for (Function* function : this->functions)
             delete function;
+        if (hasOwnSymbolTable)
+            delete &syms;
     }
 
     Function& Module::defineFunction(TypeIndex returnType, const i8* name, FunctionFlags flags) {

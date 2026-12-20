@@ -4033,7 +4033,7 @@ namespace clover {
 
         Module* module = artifact->as<Module>();
         auto artifactName = module->str(artifact->name);
-        JasmineModule output = jasmine_create_module(artifactName.data(), artifactName.size());
+        JasmineModule output = jasmine_create_module_with_symbol_table(artifactName.data(), artifactName.size(), &artifact->parent->compilation->symbols);
 
         for (auto i : indices(module->globals)) {
             if (module->globals[i].kind == VariableKind::Variable && module->globalParentNamespaces[i]) {

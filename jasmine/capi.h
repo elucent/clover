@@ -79,6 +79,10 @@ enum JasmineFunctionFlags {
 // Creates a new empty Jasmine module with the provided name.
 JASMINE_EXPORT JasmineModule jasmine_create_module(const char* name, size_t name_length);
 
+// Creates a new empty Jasmine module with the provided name and a reference to
+// a preallocated symbol table.
+JASMINE_EXPORT JasmineModule jasmine_create_module_with_symbol_table(const char* name, size_t name_length, void* symbol_table);
+
 // Cleans up the memory of a Jasmine module.
 JASMINE_EXPORT void jasmine_destroy_module(JasmineModule module);
 

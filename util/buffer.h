@@ -56,16 +56,16 @@ struct bytebuf {
     iptr _end;
     u64 _capacity;
     i8* _data;
-    bytebuf(u64 capacity = 32):
+    inline bytebuf(u64 capacity = 32):
         _start(0), _end(0), _capacity(capacity), _data(new i8[_capacity]) {
         // starts with empty (uninitialized) buffer of 32 bytes
     }
 
-    ~bytebuf() {
+    inline ~bytebuf() {
         free(_data);
     }
 
-    bytebuf(const bytebuf& other):
+    inline bytebuf(const bytebuf& other):
         _start(other._start), _end(other._end),
         _capacity(other._capacity), _data(new i8[_capacity]) {
 
@@ -74,7 +74,7 @@ struct bytebuf {
             _data[i] = other._data[i];
     }
 
-    bytebuf& operator=(const bytebuf& other) {
+    inline bytebuf& operator=(const bytebuf& other) {
         if (this != &other) {
             // free existing allocation
             free(_data);
@@ -90,7 +90,7 @@ struct bytebuf {
         return *this;
     }
 
-    i8 peek() const {
+    inline i8 peek() const {
         // empty buffer returns null char
         if (_start == _end) return '\0';
 
@@ -98,7 +98,7 @@ struct bytebuf {
         return _data[_start];
     }
 
-    i8 read() {
+    inline i8 read() {
         // empty buffer returns null char
         if (_start == _end) return '\0';
 
@@ -108,7 +108,7 @@ struct bytebuf {
         return byte;
     }
 
-    void read(char* buffer, u64 length) {
+    inline void read(char* buffer, u64 length) {
         for (i64 i = 0; i < length; i ++)
             buffer[i] = read();
     }
@@ -138,7 +138,7 @@ struct bytebuf {
         free(old_data);
     }
 
-    void rebase() {
+    inline void rebase() {
         // Moves all bytes so that _start is zero and _end is at size().
 
         if (_start > _end) {
@@ -157,28 +157,28 @@ struct bytebuf {
         _start = 0;
     }
 
-    void reserve(u32 n) {
+    inline void reserve(u32 n) {
         while (_end < _start || _capacity - _end < n)
             grow();
     }
 
-    void write(i8 byte) {
+    inline void write(i8 byte) {
         iptr new_end = (_end + 1) & (_capacity - 1);
         if (UNLIKELY(new_end == _start)) grow();
         _data[_end] = byte;
         _end = (_end + 1) & (_capacity - 1);
     }
 
-    void write(u8 byte) {
+    inline void write(u8 byte) {
         write(i8(byte));
     }
 
-    void write(const i8* string, u64 length) {
+    inline void write(const i8* string, u64 length) {
         for (i64 i = 0; i < length; i ++)
             write((i8)string[i]);
     }
 
-    void write(const bytebuf& other) {
+    inline void write(const bytebuf& other) {
         if (other._start > other._end) {
             write(other._data + other._start, other._capacity - other._start);
             write(other._data, other._end);
@@ -186,18 +186,18 @@ struct bytebuf {
             write(other._data + other._start, other._end - other._start);
     }
 
-    void writeUnchecked(i8 byte) {
+    inline void writeUnchecked(i8 byte) {
         assert(_end < _capacity && _start <= _end);
         _data[_end ++] = byte;
     }
 
-    void writeUnchecked(const i8* string, u64 length) {
+    inline void writeUnchecked(const i8* string, u64 length) {
         assert(_end + length <= _capacity && _start <= _end);
         memory::copy(_data + _end, string, length);
         _end += length;
     }
 
-    void writeUnchecked(const bytebuf& other) {
+    inline void writeUnchecked(const bytebuf& other) {
         if (other._start > other._end) {
             writeUnchecked(other._data + other._start, other._capacity - other._start);
             writeUnchecked(other._data, other._end);
@@ -205,13 +205,13 @@ struct bytebuf {
             writeUnchecked(other._data + other._start, other._end - other._start);
     }
 
-    iptr size() const {
+    inline iptr size() const {
         iptr end = _end;
         if (end < _start) end += _capacity; // account for wraparound
         return end - _start;
     }
 
-    void clear() {
+    inline void clear() {
         _start = _end;
     }
 
@@ -268,7 +268,7 @@ struct bytebuf {
         writeUnchecked<T>(big_endian<T>(value));
     }
 
-    void writeLEB(i64 n) {
+    inline void writeLEB(i64 n) {
         bool more = true;
         bool negative = n < 0;
 
@@ -283,7 +283,7 @@ struct bytebuf {
         }
     }
 
-    i64 readLEB() {
+    inline i64 readLEB() {
         u64 acc = 0, shift = 0;
         u8 val = (u8)read();
         while (val & 128) {
@@ -297,7 +297,7 @@ struct bytebuf {
         return acc;
     }
 
-    void writeULEB(u64 n) {
+    inline void writeULEB(u64 n) {
         do {
             u8 val = n & 127;
             n >>= 7;
@@ -306,7 +306,7 @@ struct bytebuf {
         } while (n);
     }
 
-    u64 readULEB() {
+    inline u64 readULEB() {
         u64 acc = 0, shift = 0;
         u8 val = (u8)read();
         while (val & 128) {
