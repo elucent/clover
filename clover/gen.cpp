@@ -46,8 +46,11 @@ namespace clover {
             Function* function;
             JasmineFunction output;
             JasmineBlock block;
+            JasmineBlock coReturn;
+            JasmineOperand coReturnValue;
             JasmineOperand closure;
             JasmineType closureType;
+            vec<JasmineBlock>* yieldContinuations;
             u32 firstLocal;
         };
         vec<FunctionState> callStack;
@@ -140,7 +143,9 @@ namespace clover {
                 case TypeKind::Array:
                     return type.asArray().length() == 0;
                 case TypeKind::Function:
-                    return type.asFunc().isKnownFunction() && type.asFunc().knownFunction()->captures.size() == 0;
+                    return type.asFunc().isKnownFunction()
+                        && !type.asFunc().knownFunction()->isCoroutine
+                        && type.asFunc().knownFunction()->captures.size() == 0;
                 default:
                     return false;
             }
@@ -149,6 +154,18 @@ namespace clover {
         inline bool isSizeZeroType(Type type) {
             type = expand(type);
             return isEmptyType(type) && !isCase(type);
+        }
+
+        JasmineType costateType() {
+            // This is the type used to signify the resumption state of a coroutine.
+            return JASMINE_TYPE_I32;
+        }
+
+        JasmineType coroutineType(Type returnType) {
+            array<JasmineType, 2> fields = {
+                costateType(), lower(returnType)
+            };
+            return jasmine_make_struct_type(output, fields.begin(), fields.size());
         }
 
         JasmineType lowerType(Type type) {
@@ -233,13 +250,14 @@ namespace clover {
                 }
                 case TypeKind::Function: {
                     if (type.asFunc().isKnownFunction()) {
+                        vec<JasmineType> types;
+                        if (type.asFunc().knownFunction()->isCoroutine)
+                            types.push(costateType(), lower(expand(type.asFunc().returnType())));
                         if (type.asFunc().knownFunction()->captures.size()) {
-                            vec<JasmineType> types;
                             for (const auto& capture : type.asFunc().knownFunction()->captures)
                                 types.push(capture.byRef ? JASMINE_TYPE_PTR : lowerType(expand(module->types, capture.type)));
-                            return jasmine_make_struct_type(output, types.data(), types.size());
                         }
-                        return JASMINE_TYPE_VOID;
+                        return types.size() ? jasmine_make_struct_type(output, types.data(), types.size()) : JASMINE_TYPE_VOID;
                     }
                     vec<JasmineType> elements;
                     for (u32 i = 0; i < type.asFunc().parameterCount(); i ++) {
@@ -306,7 +324,7 @@ namespace clover {
         void enter(Function* function, JasmineFunction output) {
             if (callStack.size())
                 callStack.back().block = jasmine_current_block(builder);
-            callStack.push({ function, output, JASMINE_INVALID_BLOCK, JASMINE_INVALID_OPERAND, JASMINE_INVALID_TYPE, locals.size() });
+            callStack.push({ function, output, JASMINE_INVALID_BLOCK, JASMINE_INVALID_BLOCK, JASMINE_INVALID_OPERAND, JASMINE_INVALID_OPERAND, JASMINE_INVALID_TYPE, nullptr, locals.size() });
             locals.expandBy(function ? function->locals.size() : module->globals.size(), JASMINE_INVALID_OPERAND);
             jasmine_builder_set_function(builder, output);
         }
@@ -601,7 +619,7 @@ namespace clover {
                         target = mangleType(target, type.asFunc().parameterType(i));
                     }
                     if (type.asFunc().isKnownFunction())
-                        target = format(target, ",@", type.types->compilation->str(mangledName(type.asFunc().knownFunction()->module, type.asFunc().knownFunction())));
+                        target = format(target, type.asFunc().parameterCount() ? ",@" : "@", type.types->compilation->str(mangledName(type.asFunc().knownFunction()->module, type.asFunc().knownFunction())));
                     target = format(target, ")");
                     if (type.asFunc().isOwn())
                         target = format(target, "own");
@@ -710,7 +728,7 @@ namespace clover {
             }
 
             if (function->name == InvalidSymbol)
-                target = format(target, "<fun", function->globalIndex, '>');
+                target = format(target, "<fun", function->anonymousIndex, '>');
             else
                 target = format(target, module->str(function->name));
 
@@ -1217,7 +1235,7 @@ namespace clover {
         if (isStaticVar(ast))
             return AccessBase::global(genCtx.global(ast.variable()));
         else if (ast.kind() == ASTKind::Capture)
-            return AccessBase::capture(ast.variable(), genCtx.func()->captures[ast.variable()].byRef);
+            return AccessBase::capture(ast.variable() + (genCtx.func()->isCoroutine ? 2 : 0), genCtx.func()->captures[ast.variable()].byRef);
         return AccessBase::local(generate(genCtx, builder, ast, baseType));
     }
 
@@ -1648,7 +1666,10 @@ namespace clover {
                 }
 
                 auto coercedInput = coerce(genCtx, builder, patternType, inputType, input);
-                if (isNonStaticVar(pattern.child(1)))
+                if (pattern.child(1).kind() == ASTKind::Capture) {
+                    assert(genCtx.func()->isCoroutine);
+                    jasmine_append_store_field(builder, genCtx.closureType(), genCtx.closure(), pattern.child(1).variable() + 2, coercedInput);
+                } else if (isNonStaticVar(pattern.child(1)))
                     jasmine_append_mov(builder, varType, genCtx.local(pattern.child(1).variable()), coercedInput);
                 else {
                     assert(pattern.child(1).kind() == ASTKind::Global);
@@ -2925,7 +2946,7 @@ namespace clover {
             return JASMINE_INVALID_OPERAND;
 
         bool printComments = false;
-        if UNLIKELY(config::jasmineASTComments && !ast.isLeaf() && ast.kind() != ASTKind::TopLevel && ast.kind() != ASTKind::Do) {
+        if UNLIKELY(config::jasmineASTComments && !ast.isLeaf() && ast.kind() != ASTKind::TopLevel && ast.kind() != ASTKind::Do && ast.kind() != ASTKind::FunDecl) {
             i8 buffer[1024];
             slice<i8> output = { buffer, 1024 };
             for (u32 i = 0; i < genCtx.expressionDepth; i ++)
@@ -2968,12 +2989,13 @@ namespace clover {
             case ASTKind::Capture: {
                 auto function = genCtx.func();
                 auto result = genCtx.temp();
+                u32 addend = function->isCoroutine ? 2 : 0;
                 if (function->captures[ast.variable()].byRef) {
                     auto ptr = genCtx.temp();
-                    jasmine_append_load_field(builder, genCtx.lower(function->type()), ptr, genCtx.closure(), ast.variable());
+                    jasmine_append_load_field(builder, genCtx.lower(function->type()), ptr, genCtx.closure(), ast.variable() + addend);
                     jasmine_append_load(builder, genCtx.lower(function->captures[ast.variable()].type), result, ptr);
                 } else
-                    jasmine_append_load_field(builder, genCtx.lower(function->type()), result, genCtx.closure(), ast.variable());
+                    jasmine_append_load_field(builder, genCtx.lower(function->type()), result, genCtx.closure(), ast.variable() + addend);
                 return coerce(genCtx, builder, destType, ast.module->type(function->captures[ast.variable()].type), result);
             }
 
@@ -3164,8 +3186,9 @@ namespace clover {
                 vec<JasmineType> argTypes;
                 for (auto [i, arg] : enumerate(ast.children(1))) {
                     Type param = expand(funType.parameterType(i));
+                    auto value = generate(genCtx, builder, arg, param);
                     if (!genCtx.isEmptyType(param)) {
-                        args.push(generate(genCtx, builder, arg, param));
+                        args.push(value);
                         argTypes.push(genCtx.lower(funType.parameterType(i)));
                     }
                 }
@@ -3401,16 +3424,38 @@ namespace clover {
                     unreachable("Invalid construction ", ast);
             }
 
+            case ASTKind::Yield: {
+                Type returnType = expand(ast.function()->type().asFunc().returnType());
+                if (!ast.child(0).missing())
+                    value = generate(genCtx, builder, ast.child(0), returnType);
+                if (returnType != ast.module->voidType())
+                    jasmine_append_mov(builder, genCtx.lower(returnType), genCtx.callStack.back().coReturnValue, value);
+                jasmine_append_store_field(builder, genCtx.closureType(), genCtx.closure(), 0, genCtx.imm(genCtx.callStack.back().yieldContinuations->size()));
+                jasmine_append_br(builder, genCtx.addEdgeTo(genCtx.callStack.back().coReturn));
+
+                auto continuation = jasmine_add_block(jasmine_current_function(builder));
+                genCtx.callStack.back().yieldContinuations->push(continuation);
+                jasmine_builder_set_block(builder, continuation);
+                return JASMINE_INVALID_OPERAND;
+            }
+
             case ASTKind::Return: {
                 if (ast.child(0).missing()) {
                     genCtx.isUnreachable = true;
-                    jasmine_append_ret_void(builder);
+                    if (ast.function()->isCoroutine)
+                        jasmine_append_br(builder, genCtx.addEdgeTo(genCtx.callStack.back().coReturn));
+                    else
+                        jasmine_append_ret_void(builder);
                     return JASMINE_INVALID_OPERAND;
                 }
                 Type returnType = expand(ast.function()->type().asFunc().returnType());
                 value = generate(genCtx, builder, ast.child(0), returnType);
                 genCtx.isUnreachable = true;
-                if (returnType == ast.module->voidType())
+                if (ast.function()->isCoroutine) {
+                    if (returnType != ast.module->voidType())
+                        jasmine_append_mov(builder, genCtx.lower(returnType), genCtx.callStack.back().coReturnValue, value);
+                    jasmine_append_br(builder, genCtx.addEdgeTo(genCtx.callStack.back().coReturn));
+                } else if (returnType == ast.module->voidType())
                     jasmine_append_ret_void(builder);
                 else
                     jasmine_append_ret(builder, genCtx.lower(returnType), value);
@@ -3421,7 +3466,13 @@ namespace clover {
                 return JASMINE_INVALID_OPERAND;
 
             case ASTKind::VarDecl:
-                if (isNonStaticVar(ast.child(1))) {
+                if (ast.child(1).kind() == ASTKind::Capture) {
+                    assert(ast.function()->isCoroutine);
+                    if (!ast.child(2).missing() && ast.child(2).kind() != ASTKind::Uninit && !genCtx.isSizeZeroType(typeOf(ast))) {
+                        value = generate(genCtx, builder, ast.child(2), typeOf(ast));
+                        jasmine_append_store_field(builder, genCtx.closureType(), genCtx.closure(), ast.child(1).variable() + 2, value);
+                    }
+                } else if (isNonStaticVar(ast.child(1))) {
                     // Local variable declaration, a simple move.
                     if (ast.child(2).missing() || ast.child(2).kind() == ASTKind::Uninit || genCtx.isSizeZeroType(typeOf(ast)))
                         jasmine_append_var(builder, genCtx.lower(typeOf(ast)), genCtx.local(ast.child(1).variable()));
@@ -3493,6 +3544,9 @@ namespace clover {
                     auto flags = ast.function()->isInstantiation ? JASMINE_FUNCTION_FLAGS_WEAK : JASMINE_FUNCTION_FLAGS_NONE;
                     JasmineFunction func = jasmine_create_function(genCtx.output, name.data(), name.size(), genCtx.lower(funType.returnType()), flags);
                     genCtx.enter(ast.function(), func);
+                    vec<JasmineBlock> yieldContinuations;
+                    genCtx.callStack.back().yieldContinuations = &yieldContinuations;
+                    vec<JasmineOperand> paramOperands;
                     for (auto [i, param] : enumerate(ast.child(2))) {
                         if (param.kind() == ASTKind::AliasDecl || param.kind() == ASTKind::ConstVarDecl)
                             continue; // Compile-time parameter, just skip it.
@@ -3507,7 +3561,9 @@ namespace clover {
                         else
                             paramName = prints(buffer, i);
                         auto paramOperand = jasmine_add_parameter(func, genCtx.lower(paramType), paramName.data(), paramName.size());
-                        if (!param.child(1).missing())
+                        if (ast.function()->isCoroutine)
+                            paramOperands.push(param.child(1).missing() ? JASMINE_INVALID_OPERAND : paramOperand);
+                        else if (!param.child(1).missing())
                             genCtx.setLocal(param.child(1).variable(), paramOperand);
                     }
                     if (ast.function()->captures.size())
@@ -3515,40 +3571,77 @@ namespace clover {
                     auto entrypoint = jasmine_add_block(func);
                     jasmine_set_entrypoint(func, entrypoint);
                     jasmine_builder_set_block(builder, entrypoint);
+                    if (ast.function()->isCoroutine) {
+                        for (auto [i, param] : enumerate(ast.child(2))) {
+                            if (param.kind() == ASTKind::AliasDecl || param.kind() == ASTKind::ConstVarDecl)
+                                continue; // Compile-time parameter, just skip it.
+                            if (!param.child(1).missing())
+                                jasmine_append_store_field(builder, genCtx.closureType(), genCtx.closure(), param.child(1).variable() + 2, paramOperands[i]);
+                        }
+                        JasmineBlock head = jasmine_add_block(func);
+                        jasmine_builder_set_block(builder, head);
+                        yieldContinuations.push(head);
+                        genCtx.callStack.back().coReturn = jasmine_add_block(func);
+                        genCtx.callStack.back().coReturnValue = genCtx.temp();
+                    }
                     generate(genCtx, builder, ast.child(4), ast.module->voidType());
+
+                    if (ast.function()->isCoroutine) {
+                        jasmine_append_store_field(builder, genCtx.closureType(), genCtx.closure(), 0, genCtx.imm(-1));
+                        jasmine_append_load_field(builder, genCtx.closureType(), genCtx.callStack.back().coReturnValue, genCtx.closure(), 1);
+                        jasmine_append_br(builder, genCtx.addEdgeTo(genCtx.callStack.back().coReturn));
+                        jasmine_builder_set_block(builder, genCtx.callStack.back().coReturn);
+                        if (expand(funType.returnType()) == Void)
+                            jasmine_append_ret_void(builder);
+                        else
+                            jasmine_append_ret(builder, genCtx.lower(expand(funType.returnType())), genCtx.callStack.back().coReturnValue);
+                        jasmine_builder_set_block(builder, entrypoint);
+                        auto state = genCtx.temp();
+                        jasmine_append_load_field(builder, genCtx.closureType(), state, genCtx.closure(), 0);
+                        vec<JasmineEdge> edges;
+                        for (JasmineBlock block : yieldContinuations)
+                            edges.push(genCtx.addEdge(entrypoint, block));
+                        jasmine_append_br_table(builder, genCtx.costateType(), state, edges.data(), edges.size());
+                    }
                     genCtx.leave();
 
                     if (ast.function()->captures.size()) {
                         auto var = genCtx.temp();
                         auto record = genCtx.lower(funType);
                         jasmine_append_var(builder, record, var);
+                        if (ast.function()->isCoroutine)
+                            jasmine_append_set_field(builder, record, var, 0, genCtx.imm(0));
                         for (const auto& [i, capture] : enumerate(ast.function()->captures)) {
+                            u32 addend = ast.function()->isCoroutine ? 2 : 0;
                             const auto& info = ast.function()->locals[capture.index];
-                            if (info.expand(module).kind == VariableKind::Capture) {
+                            if (info.expand(module).kind == VariableKind::State)
+                                continue;
+                            else if (info.expand(module).kind == VariableKind::Capture) {
                                 // Our parent captured this variable.
                                 auto parent = ast.scope()->parent->function;
+                                u32 parentAddend = parent->isCoroutine ? 2 : 0;
                                 auto parentRecord = genCtx.lower(parent->type());
                                 bool found = false;
                                 for (u32 j = 0; j < parent->captures.size(); j ++) if (parent->captures[i].index == info.index) {
                                     if (capture.byRef && parent->captures[i].byRef) {
                                         auto tmp = genCtx.temp();
-                                        jasmine_append_load_field(builder, parentRecord, tmp, genCtx.closure(), i);
-                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                        jasmine_append_load_field(builder, parentRecord, tmp, genCtx.closure(), i + parentAddend);
+                                        jasmine_append_set_field(builder, record, var, i + addend, tmp);
                                     } else if (capture.byRef) {
                                         auto tmp = genCtx.temp();
-                                        jasmine_append_offset_field(builder, parentRecord, tmp, genCtx.closure(), i);
-                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                        jasmine_append_offset_field(builder, parentRecord, tmp, genCtx.closure(), i + parentAddend);
+                                        jasmine_append_set_field(builder, record, var, i + addend, tmp);
                                     } else if (parent->captures[i].byRef) {
                                         auto ptr = genCtx.temp(), tmp = genCtx.temp();
-                                        jasmine_append_load_field(builder, parentRecord, ptr, genCtx.closure(), i);
+                                        jasmine_append_load_field(builder, parentRecord, ptr, genCtx.closure(), i + parentAddend);
                                         jasmine_append_load(builder, genCtx.lower(parent->captures[i].type), tmp, ptr);
                                         tmp = coerce(genCtx, builder, ast.module->type(ast.function()->captures[i].type), ast.module->type(parent->captures[j].type), tmp);
-                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                        jasmine_append_set_field(builder, record, var, i + addend, tmp);
                                     } else {
                                         auto tmp = genCtx.temp();
-                                        jasmine_append_load_field(builder, parentRecord, tmp, genCtx.closure(), i);
+                                        jasmine_append_load_field(builder, parentRecord, tmp, genCtx.closure(), i + parentAddend);
                                         tmp = coerce(genCtx, builder, ast.module->type(ast.function()->captures[i].type), ast.module->type(parent->captures[j].type), tmp);
-                                        jasmine_append_set_field(builder, record, var, i, tmp);
+                                        jasmine_append_set_field(builder, record, var, i + addend, tmp);
                                     }
                                     found = true;
                                 }
@@ -3556,9 +3649,9 @@ namespace clover {
                             } else if (capture.byRef) {
                                 auto tmp = genCtx.temp();
                                 jasmine_append_addr(builder, JASMINE_TYPE_PTR, tmp, genCtx.local(info.index));
-                                jasmine_append_set_field(builder, record, var, i, tmp);
+                                jasmine_append_set_field(builder, record, var, i + addend, tmp);
                             } else
-                                jasmine_append_set_field(builder, record, var, i, genCtx.local(info.index));
+                                jasmine_append_set_field(builder, record, var, i + addend, genCtx.local(info.index));
                         }
                         ::store<JasmineOperand>(var, &ast.function()->jasmineClosureVar);
                     }
@@ -3658,7 +3751,7 @@ namespace clover {
             }
 
             case ASTKind::For: {
-                auto setup = genCtx.addBlock(), body = genCtx.addBlock(), steps = genCtx.addBlock(), continuation = genCtx.addBlock();
+                auto body = genCtx.addBlock(), steps = genCtx.addBlock(), continuation = genCtx.addBlock();
                 generate(genCtx, builder, ast.child(0), genCtx.module->voidType()); // Initializers.
                 generateConditionalBranch(genCtx, builder, ast.child(1), body, continuation, false);
 
@@ -3701,11 +3794,77 @@ namespace clover {
                 return JASMINE_INVALID_OPERAND;
             }
 
+            case ASTKind::CoDone: {
+                auto type = typeOf(ast, 0);
+                assert(type.isFunc() && type.asFunc().isCoroutine());
+                value = generate(genCtx, builder, ast.child(0), type);
+                auto loweredFunc = genCtx.lower(type);
+                if (type.asFunc().isKnownFunction()) {
+                    result = genCtx.temp();
+                    jasmine_append_get_field(builder, loweredFunc, result, value, 0);
+                } else {
+                    auto record = genCtx.coroutineType(expand(type.asFunc().returnType()));
+                    auto ptr = genCtx.temp();
+                    result = genCtx.temp();
+                    jasmine_append_get_field(builder, loweredFunc, ptr, value, 1); // Get closure reference.
+                    jasmine_append_load_field(builder, record, result, ptr, 0);
+                }
+                auto check = genCtx.temp();
+                jasmine_append_is_lt(builder, genCtx.costateType(), check, result, genCtx.imm(0));
+                return coerce(genCtx, builder, destType, typeOf(ast), check);
+            }
+
+            case ASTKind::CoNext: {
+                auto type = typeOf(ast, 0);
+                assert(type.isFunc() && type.asFunc().isCoroutine());
+                value = generate(genCtx, builder, ast.child(0), type);
+                result = generate(genCtx, builder, ast.child(1), expand(type.asFunc().returnType()));
+
+                if (!genCtx.isSizeZeroType(type.asFunc().returnType())) {
+                    if (type.asFunc().isKnownFunction())
+                        jasmine_append_set_field(builder, genCtx.lower(type), value, 1, result);
+                    else {
+                        auto record = genCtx.coroutineType(expand(type.asFunc().returnType()));
+                        auto ptr = genCtx.temp();
+                        jasmine_append_get_field(builder, genCtx.lower(type), ptr, value, 1); // Get closure reference.
+                        jasmine_append_store_field(builder, record, ptr, 1, result);
+                    }
+                }
+                return coerce(genCtx, builder, destType, typeOf(ast), value);
+            }
+
+            case ASTKind::CoPeek: {
+                auto type = typeOf(ast, 0);
+                assert(type.isFunc() && type.asFunc().isCoroutine());
+                value = generate(genCtx, builder, ast.child(0), type);
+                auto loweredFunc = genCtx.lower(type);
+                if (type.asFunc().isKnownFunction()) {
+                    result = genCtx.temp();
+                    jasmine_append_get_field(builder, loweredFunc, result, value, 1);
+                } else {
+                    auto record = genCtx.coroutineType(expand(type.asFunc().returnType()));
+                    auto ptr = genCtx.temp();
+                    result = genCtx.temp();
+                    jasmine_append_get_field(builder, loweredFunc, ptr, value, 1); // Get closure reference.
+                    jasmine_append_load_field(builder, record, result, ptr, 1);
+                }
+                return coerce(genCtx, builder, destType, expand(type.asFunc().returnType()), result);
+            }
+
             case ASTKind::Assign: {
                 auto src = generate(genCtx, builder, ast.child(1), typeOf(ast, 0));
                 if (genCtx.isSizeZeroType(typeOf(ast, 0)))
                     return JASMINE_INVALID_OPERAND;
-                if (isNonStaticVar(ast.child(0)))
+                if (ast.child(0).kind() == ASTKind::Capture) {
+                    auto capture = ast.function()->captures[ast.child(0).variable()];
+                    u32 addend = ast.function()->isCoroutine ? 2 : 0;
+                    if (capture.byRef) {
+                        auto ptr = genCtx.temp();
+                        jasmine_append_load_field(builder, genCtx.closureType(), ptr, genCtx.closure(), ast.child(0).variable() + addend);
+                        jasmine_append_store(builder, genCtx.lower(typeOf(ast, 0)), ptr, src);
+                    } else
+                        jasmine_append_store_field(builder, genCtx.closureType(), genCtx.closure(), ast.child(0).variable() + addend, src);
+                } else if (isNonStaticVar(ast.child(0)))
                     jasmine_append_mov(builder, genCtx.lower(typeOf(ast, 0)), genCtx.local(ast.child(0).variable()), src);
                 else if (ast.child(0).kind() == ASTKind::Global)
                     jasmine_append_store(builder, genCtx.lower(typeOf(ast, 0)), genCtx.global(ast.child(0).variable()), src);
@@ -3893,9 +4052,12 @@ namespace clover {
                     return genCtx.emptyRef(typeOf(ast, 0));
                 if (isNonStaticVar(base))
                     jasmine_append_addr(builder, JASMINE_TYPE_PTR, dest, genCtx.local(base.variable()));
-                else if (base.kind() == ASTKind::Capture)
-                    jasmine_append_load_field(builder, genCtx.lower(ast.function()->type()), dest, genCtx.closure(), base.variable());
-                else if (base.kind() == ASTKind::Global)
+                else if (base.kind() == ASTKind::Capture) {
+                    if (ast.function()->captures[base.variable()].byRef)
+                        jasmine_append_load_field(builder, genCtx.lower(ast.function()->type()), dest, genCtx.closure(), base.variable() + (ast.function()->isCoroutine ? 2 : 0));
+                    else
+                        jasmine_append_offset_field(builder, genCtx.lower(ast.function()->type()), dest, genCtx.closure(), base.variable() + (ast.function()->isCoroutine ? 2 : 0));
+                } else if (base.kind() == ASTKind::Global)
                     jasmine_append_mov(builder, JASMINE_TYPE_PTR, dest, genCtx.global(base.variable()));
                 else
                     unreachable("Expected local or global variable in address-of expression ", ast);

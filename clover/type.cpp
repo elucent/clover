@@ -174,6 +174,10 @@ namespace clover {
         }
     }
 
+    Function* functionGeneric(Function* function) {
+        return function->generic;
+    }
+
     Symbol functionName(Function* function) {
         return function->name;
     }

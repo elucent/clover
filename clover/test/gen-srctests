@@ -51,9 +51,7 @@ for srctest in sys.argv[1:len(sys.argv)-1]:
                             else:
                                 delims.append("'")
                         if len(delims) and line[i] == '#':
-                            print("transformed " + line + " into ", end="")
                             line = line[:i] + '_' + line[i+1:]
-                            print(line + " with delims = " + str(delims))
                         elif line[i] == '#':
                             break
 

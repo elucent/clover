@@ -127,6 +127,10 @@ JASMINE_EXPORT JasmineOperand jasmine_data_ref(JasmineFunction function, const c
     return JasmineOperand { .bits = F(function).data(const_slice<i8>{ name, (iword)name_length }).bits };
 }
 
+JASMINE_EXPORT JasmineOperand jasmine_block_ref(JasmineFunction function, JasmineBlock block) {
+    return JasmineOperand { .bits = F(function).label(block.index).bits };
+}
+
 JASMINE_EXPORT JasmineOperand jasmine_variable(JasmineFunction function) {
     return JasmineOperand { .bits = F(function).variable().bits };
 }
@@ -165,6 +169,10 @@ JASMINE_EXPORT jasmine_bool_t jasmine_is_static_ref(JasmineOperand operand) {
 
 JASMINE_EXPORT jasmine_bool_t jasmine_is_data_ref(JasmineOperand operand) {
     return O(operand).kind == Operand::Data;
+}
+
+JASMINE_EXPORT jasmine_bool_t jasmine_is_label_ref(JasmineOperand operand) {
+    return O(operand).kind == Operand::Label;
 }
 
 JASMINE_EXPORT jasmine_bool_t jasmine_is_variable(JasmineOperand operand) {
@@ -332,6 +340,13 @@ JASMINE_EXPORT JasmineNode jasmine_create_br_eq(JasmineFunction function, Jasmin
 
 JASMINE_EXPORT JasmineNode jasmine_create_br_ne(JasmineFunction function, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse) {
     return JasmineNode { .index = (int32_t)F(function).addNode(Opcode::BR_NE, type.index, O(left), O(right), F(function).branch(ifTrue.index), F(function).branch(ifFalse.index)).index() };
+}
+
+JASMINE_EXPORT JasmineNode jasmine_create_br_table(JasmineFunction function, JasmineType type, JasmineOperand src, JasmineEdge* edges, size_t edge_count) {
+    vec<Operand> operands;
+    for (auto i = 0; i < edge_count; i ++)
+        operands.push(F(function).branch(edges[i].index));
+    return JasmineNode { .index = (int32_t)F(function).addNode(Opcode::BR_TABLE, type.index, O(src), operands).index() };
 }
 
 JASMINE_EXPORT JasmineNode jasmine_create_call(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand callee, JasmineOperand* arguments, size_t argument_count) {
@@ -791,6 +806,7 @@ JASMINE_EXPORT void jasmine_append_br_gt(JasmineBuilder builder, JasmineType typ
 JASMINE_EXPORT void jasmine_append_br_ge(JasmineBuilder builder, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse) { B(builder).add(jasmine_create_br_ge(B(builder).func(), type, left, right, ifTrue, ifFalse)); }
 JASMINE_EXPORT void jasmine_append_br_eq(JasmineBuilder builder, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse) { B(builder).add(jasmine_create_br_eq(B(builder).func(), type, left, right, ifTrue, ifFalse)); }
 JASMINE_EXPORT void jasmine_append_br_ne(JasmineBuilder builder, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse) { B(builder).add(jasmine_create_br_ne(B(builder).func(), type, left, right, ifTrue, ifFalse)); }
+JASMINE_EXPORT void jasmine_append_br_table(JasmineBuilder builder, JasmineType type, JasmineOperand cond, JasmineEdge* edges, size_t edge_count) { B(builder).add(jasmine_create_br_table(B(builder).func(), type, cond, edges, edge_count)); }
 JASMINE_EXPORT void jasmine_append_call(JasmineBuilder builder, JasmineType type, JasmineOperand dest, JasmineOperand callee, JasmineOperand* arguments, size_t argument_count) { B(builder).add(jasmine_create_call(B(builder).func(), type, dest, callee, arguments, argument_count)); }
 JASMINE_EXPORT void jasmine_append_call_void(JasmineBuilder builder, JasmineType type, JasmineOperand callee, JasmineOperand* arguments, size_t argument_count) { B(builder).add(jasmine_create_call_void(B(builder).func(), type, callee, arguments, argument_count)); }
 JASMINE_EXPORT void jasmine_append_ret(JasmineBuilder builder, JasmineType type, JasmineOperand return_value) { B(builder).add(jasmine_create_ret(B(builder).func(), type, return_value)); }

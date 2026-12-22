@@ -83,7 +83,7 @@ namespace clover {
             struct { Kind : KindBits; u32 : 1; u32 hasSlice : 1; u32 hasPtr : 1; TypeIndex typeBound : 24; };
             struct { Kind : KindBits; u32 markedEqual : 1; u32 hasOwner : 1; u32 hasOwnPtr : 1; TypeIndex : 24; };
             struct { u32 typeParamCount : 8; u32 genericIndex : 24; };
-            struct { u32 : 8; u32 isVariadic : 1; u32 parameterCount : 23; };
+            struct { u32 : 8; u32 isVariadic : 1; u32 isCoroutine : 1; u32 parameterCount : 22; };
             struct { Kind : KindBits; u32 : 1; u32 isCase : 1; u32 isGenericInst : 1; u32 fieldCount : 24; };
             struct { u32 extLength; };
             struct { u32 name; };
@@ -627,6 +627,7 @@ namespace clover {
         inline Function* knownFunction() const;
         inline bool isOwn() const;
         inline bool isVariadic() const;
+        inline bool isCoroutine() const;
         inline bool operator==(FunctionType other) const;
         inline bool contains(TypeIndex type) const;
         inline u64 hash() const;
@@ -649,7 +650,7 @@ namespace clover {
         Type returnType;
         vec<Field, 8> parameterTypes;
         Function* function;
-        bool isOwn = false, isVariadic = false;
+        bool isOwn = false, isVariadic = false, isCoroutine = false;
 
         template<typename... Args>
         inline FunctionBuilder(TypeSystem* types_in, TypeIndex returnType_in, const Args&... args):
@@ -693,16 +694,24 @@ namespace clover {
                 isOwn = true;
         }
 
-        inline void setVariadic() {
+        inline FunctionBuilder& setCoroutine() {
+            isCoroutine = true;
+            return *this;
+        }
+
+        inline FunctionBuilder& setVariadic() {
             isVariadic = true;
+            return *this;
         }
 
-        inline void setUnowned() {
+        inline FunctionBuilder& setUnowned() {
             isOwn = false;
+            return *this;
         }
 
-        inline void setOwned() {
+        inline FunctionBuilder& setOwned() {
             isOwn = true;
+            return *this;
         }
 
         template<typename T, u32 N, typename... Args>
@@ -1129,6 +1138,7 @@ namespace clover {
         inline void concretify();
         inline UnifyResult unifyOnto(Type other, Constraints* constraints, UnifyMode mode);
         inline Type cloneExpand();
+        inline Type var();
 
         template<typename Func>
         inline void forEachVar(Func&& func) {
@@ -1820,6 +1830,7 @@ namespace clover {
             word.isOwn = builder.isOwn;
             word.knownFunction = !!builder.function;
             word.isVariadic = builder.isVariadic;
+            word.isCoroutine = builder.isCoroutine;
             word.parameterCount = builder.parameterTypes.size();
             sys.words.push(word);
 
@@ -2935,6 +2946,8 @@ namespace clover {
         return types->invalidType();
     }
 
+    Function* functionGeneric(Function* function);
+
     inline Type leastCommonSupertype(Type a, Type b, Constraints* constraints, UnifyMode mode) {
         UnifyMode flags = mode & UnifyFlagsMask;
         mode = mode & ModeMask;
@@ -3061,13 +3074,23 @@ namespace clover {
             auto ret = leastCommonSupertype(afun.returnType(), bfun.returnType(), constraints, mode | flags);
             if (!ret)
                 return ret;
-            FunctionBuilder func(types, ret);
+            Function* known = afun.isKnownFunction() ? afun.knownFunction() : nullptr;
+            if (known && bfun.isKnownFunction()) {
+                if (known == functionGeneric(bfun.knownFunction()))
+                    known = bfun.knownFunction();
+                else if (bfun.knownFunction() != known && bfun.knownFunction() != functionGeneric(known))
+                    known = nullptr;
+            } else
+                known = nullptr;
+            FunctionBuilder func(types, known, ret);
             for (u32 i = 0; i < afun.parameterCount(); i ++) {
                 auto param = leastCommonSupertype(afun.parameterType(i), bfun.parameterType(i), constraints, mode | flags);
                 if (!param)
                     return param;
                 func.addParameter(param);
             }
+            if (afun.isCoroutine() && bfun.isCoroutine())
+                func.setCoroutine();
             if (afun.isOwn() && bfun.isOwn())
                 func.setOwned();
             return types->encode<TypeKind::Function>(func);
@@ -3747,10 +3770,16 @@ namespace clover {
         return firstWord().isVariadic;
     }
 
+    inline bool FunctionType::isCoroutine() const {
+        return firstWord().isCoroutine;
+    }
+
     inline bool FunctionType::operator==(FunctionType other) const {
         if (isKnownFunction() != other.isKnownFunction())
             return false;
         if (isOwn() != other.isOwn())
+            return false;
+        if (isCoroutine() != other.isCoroutine())
             return false;
         if (isVariadic() != other.isVariadic())
             return false;
@@ -3787,6 +3816,7 @@ namespace clover {
         u64 h = kindHash();
         h = mixHash(h, intHash(isOwn()));
         h = mixHash(h, intHash(isVariadic()));
+        h = mixHash(h, intHash(isCoroutine()));
         h = mixHash(h, intHash(isKnownFunction()));
         h = mixHash(h, intHash(parameterCount()));
         h = mixHash(h, clover::hash(returnType()));
@@ -3814,12 +3844,16 @@ namespace clover {
             return UnifyFailure;
 
         // Known function types can only upcast to non-known function types.
-        if (fun.isKnownFunction() && (!isKnownFunction() || knownFunction() != fun.knownFunction()))
+        if (fun.isKnownFunction() && (!isKnownFunction() || (knownFunction() != fun.knownFunction() && knownFunction() != functionGeneric(fun.knownFunction()))))
             return UnifyFailure;
 
         // Matching ownership is fine, and own functions can upcast to non-own
         // ones, but a non-own function can't gain ownership.
         if (fun.isOwn() && !isOwn())
+            return UnifyFailure;
+
+        // Similarly, coroutines can only upcast into normal functions.
+        if (fun.isCoroutine() && !isCoroutine())
             return UnifyFailure;
 
         // Function types are invariant in return type and parameters when
@@ -3847,6 +3881,8 @@ namespace clover {
             builder.setOwned();
         if (isVariadic())
             builder.setVariadic();
+        if (isCoroutine())
+            builder.setCoroutine();
         bool nonTrivial = ret.index != returnTypeIndex();
         for (u32 i = 0; i < parameterCount(); i ++) {
             Type param = parameterType(i).cloneExpand();
@@ -4575,6 +4611,16 @@ namespace clover {
         return *this;
     }
 
+    inline Type RangeType::var() {
+        return types->var(lowerBound(), upperBound());
+    }
+
+    inline Type ensureVar(Type type) {
+        if (!type.isRange())
+            return type;
+        return type.asRange().var();
+    }
+
     // Unions
 
     inline bool UnionType::operator==(UnionType other) const {
@@ -4845,7 +4891,11 @@ namespace clover {
 
     template<typename IO, typename Format = Formatter<IO>>
     inline IO format_impl(IO io, const FunctionType& type) {
-        io = format(io, type.isOwn() ? "own " : "", type.returnType(), '(');
+        if (type.isCoroutine())
+            io = format(io, type.isOwn() ? "co-" : "co ");
+        if (type.isOwn())
+            io = format(io, "own ");
+        io = format(io, type.returnType(), '(');
         bool first = true;
         for (u32 i = 0; i < type.parameterCount(); i ++) {
             if (!first)

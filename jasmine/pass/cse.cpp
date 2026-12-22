@@ -126,6 +126,7 @@ namespace jasmine {
                 h = mixHash(h, mixHash(intHash(o.kind), intHash(bitcast<i64>(fn.f64ValueOf(o)))));
                 break;
             case Operand::Branch:
+            case Operand::Label:
                 h = mixHash(h, mixHash(intHash(o.kind), intHash(o.edge)));
                 break;
             case Operand::Func:

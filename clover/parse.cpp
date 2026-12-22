@@ -51,6 +51,9 @@ namespace clover {
         // Number of holes in the current expression.
         vec<u32, 4> holesStack;
 
+        // Whether the function currently being parsed is a coroutine.
+        vec<bool, 4> didYieldStack;
+
         bool justParsedLine;
 
         constexpr static u64 SkipIfEnclosedMask
@@ -141,6 +144,19 @@ namespace clover {
 
         u32 popHoles() {
             return holesStack.pop();
+        }
+
+        void beginFunctionBody() {
+            didYieldStack.push(false);
+        }
+
+        void reportYield() {
+            if (didYieldStack.size())
+                didYieldStack.back() = true;
+        }
+
+        bool endFunctionBody() {
+            return didYieldStack.pop();
         }
 
         void readUpTo(Symbol tok) {
@@ -590,9 +606,10 @@ namespace clover {
 
                 assert(visitor.peek().token == PunctuatorColon);
                 visitor.read();
+                visitor.beginFunctionBody();
                 IndexedAST body = parseInlineStatement(module, visitor);
                 return module->addInitial(ASTKind::Lambda, origin(token, body),
-                    module->addInitial(ASTKind::FunDecl, origin(token, body), Missing, Missing,
+                    module->addInitial(visitor.endFunctionBody() ? ASTKind::CoroutineDecl : ASTKind::FunDecl, origin(token, body), Missing, Missing,
                         module->addInitial(ASTKind::Tuple, params.size() ? origin(params[0], params.back()) : origin(body, body), params),
                         Missing, body),
                     Missing);
@@ -1787,8 +1804,10 @@ namespace clover {
             IndexedAST raises = module->add(ASTKind::Missing).positionless();
             if (visitor.peek().token == KeywordRaises)
                 raises = parseRaisesDeclaration(module, visitor);
+            visitor.beginFunctionBody();
             IndexedAST body = parseBlockOrChain(module, visitor, "function declaration", true, false);
-            return module->addInitial(ASTKind::FunDecl, origin(declaratorPos, body), prefixType, signature.indexedChild(0), module->addInitial(ASTKind::Tuple, origin(lparen, rparen), arguments), raises, body);
+            bool didYield = visitor.endFunctionBody();
+            return module->addInitial(didYield ? ASTKind::CoroutineDecl : ASTKind::FunDecl, origin(declaratorPos, body), prefixType, signature.indexedChild(0), module->addInitial(ASTKind::Tuple, origin(lparen, rparen), arguments), raises, body);
         } else if (signature.kind() == ASTKind::CallMethod) {
             // Method-style function decl.
             IndexedToken lparen, rparen;
@@ -1818,8 +1837,10 @@ namespace clover {
             IndexedAST raises = module->add(ASTKind::Missing).positionless();
             if (visitor.peek().token == KeywordRaises)
                 raises = parseRaisesDeclaration(module, visitor);
+            visitor.beginFunctionBody();
             IndexedAST body = parseBlockOrChain(module, visitor, "function declaration", true);
-            return module->addInitial(ASTKind::FunDecl, origin(declaratorPos, body), prefixType, signature, module->addInitial(ASTKind::Tuple, origin(lparen, rparen), arguments), raises, body);
+            bool didYield = visitor.endFunctionBody();
+            return module->addInitial(didYield ? ASTKind::CoroutineDecl : ASTKind::FunDecl, origin(declaratorPos, body), prefixType, signature, module->addInitial(ASTKind::Tuple, origin(lparen, rparen), arguments), raises, body);
         }
         if (signature.kind() != ASTKind::Error) {
             error(module, signature, "Unexpected term in declaration '", snippet(signature), "'.");
@@ -2052,6 +2073,7 @@ namespace clover {
                 auto expr = parseExpression(module, visitor, 0, true);
                 return module->addInitial(ASTKind::Del, origin(token, expr), expr);
             }
+            case KeywordYield:
             case KeywordReturn: {
                 visitor.read();
                 constexpr u64 followSetForEmptyReturn = 0ull
@@ -2067,10 +2089,13 @@ namespace clover {
                     || next.token == MetaNone
                     || (next.token.symbol >= FirstKeyword && next.token.symbol <= LastKeyword
                         && followSetForEmptyReturn & (1ull << (next.token.symbol - FirstKeyword)));
+                ASTKind kind = token.token == KeywordYield ? ASTKind::Yield : ASTKind::Return;
+                if (kind == ASTKind::Yield)
+                    visitor.reportYield();
                 if (isEmptyReturn)
-                    return module->addInitial(ASTKind::Return, origin(token), Missing);
+                    return module->addInitial(kind, origin(token), Missing);
                 auto expr = parseExpression(module, visitor, 0, true);
-                return module->addInitial(ASTKind::Return, origin(token, expr), expr);
+                return module->addInitial(kind, origin(token, expr), expr);
             }
             case KeywordRaise: {
                 visitor.read();

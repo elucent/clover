@@ -276,7 +276,7 @@ void print(items...):
     write(stdout, item) for item in items
 
 void println(items...):
-    write(stdout, item) for item in items
+    stdout.write(item) for item in items
     stdout.put('\n' as i8)
 
 i8[] sprint(i8[] buffer, x):

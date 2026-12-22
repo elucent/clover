@@ -365,6 +365,8 @@ namespace jasmine {
             case Opcode::BR_IF:
             case Opcode::BR_IF_NOT:
                 return { 1, 0 };
+            case Opcode::BR_TABLE:
+                return { 2, 0 };
             case Opcode::CONVERT:
             case Opcode::BITCAST:
                 return {
@@ -532,11 +534,17 @@ namespace jasmine {
             for (const auto& e : fn.block(b).predecessors())
                 block.addPredecessor(e);
 
-            assert(fn.block(b).successorIndices().size() <= 2); // We could fix this eventually, but it's true for now.
             int nonTrivialEdges = 0;
-            for (const auto& e : fn.block(b).successors()) {
+            bool isSwitch = fn.block(b).last().opcode() == Opcode::BR_TABLE;
+            for (auto e : fn.block(b).successors()) {
                 block.addSuccessor(e);
-                if (!isTrivialEdge(e))
+                if (!isTrivialEdge(e) && isSwitch) {
+                    auto moveBlock = fn.addBlock();
+                    auto succ = e.dest();
+                    e.setDest(moveBlock);
+                    moveBlock.addSuccessor(fn.addEdge(moveBlock, succ));
+                    newToFinalMapping.push(finalIndex ++);
+                } else if (!isTrivialEdge(e))
                     nonTrivialEdges ++;
                 if (nonTrivialEdges > 1) {
                     moveBlocks[b] = fn.addBlock().index();

@@ -248,6 +248,8 @@ namespace jasmine {
                 return Data(as.symtab[fn.syms()[operand.sym]]);
             case Operand::Static:
                 return Static(as.symtab[fn.syms()[operand.sym]]);
+            case Operand::Label:
+                return blockLabels[operand.blockid];
             case Operand::Branch:
                 return blockLabels[fn.edge(operand.edge).destIndex()];
             case Operand::RegPair:
@@ -585,6 +587,19 @@ namespace jasmine {
                         else
                             Target::brcc8(as, COND_TEST_ZERO, loweredOperands[1], loweredOperands[0], loweredOperands[0]);
                         break;
+                    case Opcode::BR_TABLE: {
+                        array<i8, 64> buffer;
+                        auto label = Label::fromSym(as.symtab.get(prints(buffer, ".bb", b.index(), ".table")));
+                        as.def(DATA_SECTION, DEF_LOCAL, label);
+                        for (u32 i = 1; i < loweredOperands.size() - 1; i ++) {
+                            as.data.writeLE<u64>(0);
+                            as.ref(DATA_SECTION, DEF_GLOBAL, Reloc::ABS64_LE, loweredOperands[i].label);
+                        }
+                        Target::la(as, loweredOperands.back(), Data(label));
+                        Target::ldi64(as, loweredOperands[0], Mem(loweredOperands.back().reg, 0), loweredOperands[0]);
+                        Target::br(as, loweredOperands[0]);
+                        break;
+                    }
                     case Opcode::BR_LT:
                         branchCompare(COND_LT, COND_BELOW, FCOND_LT, n, repr);
                         break;

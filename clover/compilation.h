@@ -224,6 +224,8 @@ namespace clover {
         }
     };
 
+    struct Intrinsic;
+
     struct Compilation {
         SymbolTable symbols;
         Directory* root;
@@ -238,11 +240,12 @@ namespace clover {
         u32 optimizationLevel = 0;
         u32 topLevels = 0;
         u32 staticDataEntries = 0;
-        u32 numFunctions = 0, numScopes = 0, numClosures = 0;
+        u32 numFunctions = 0, numAnonymousFunctions = 0, numScopes = 0;
         vec<Artifact*> topologicalOrder;
         vec<Directory*> searchDirectories;
         map<Symbol, NamespaceTree*> topLevelNamespaces;
         map<TypeIndex, Symbol> constructors, destructors;
+        own<Intrinsic> coIter, coPeek, coNext, coDone;
 
         Compilation();
         ~Compilation();
@@ -433,6 +436,7 @@ namespace clover {
         macro(KeywordDel, "del") \
         macro(KeywordOwn, "own") \
         macro(KeywordUninit, "uninit") \
+        macro(KeywordYield, "yield") \
         macro(KeywordThis, "this") \
         macro(IdentifierLoopItems, "__items") \
         macro(IdentifierLoopIterator, "__iter") \

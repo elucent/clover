@@ -71,6 +71,7 @@ namespace jasmine {
         macro(BR_ADD_O, br_add_o) \
         macro(BR_SUB_O, br_sub_o) \
         macro(BR_MUL_O, br_mul_o) \
+        macro(BR_TABLE, br_table) \
         \
         /* Aggregate value operations. */ \
         macro(GET_FIELD, get_field) \
@@ -224,6 +225,7 @@ namespace jasmine {
             case Opcode::BR_ADD_O:
             case Opcode::BR_SUB_O:
             case Opcode::BR_MUL_O:
+            case Opcode::BR_TABLE:
                 return true;
             default:
                 return false;
@@ -268,9 +270,8 @@ namespace jasmine {
         enum Kind : u32 {
             Var = 0, IntConst = 1, F32Const = 2, F64Const = 3,
             Reg = 4, RegPair = 5, Memory = 6, Branch = 7,
-            Func = 8, Data = 9, Static = 10, Type = 11,
-            Sizeof = 12, String = 13,
-            Invalid = 15
+            Func = 8, Data = 9, Static = 10, Label = 11,
+            Type = 12, Sizeof = 13, String = 14, Invalid = 15
         };
 
         union {
@@ -280,6 +281,7 @@ namespace jasmine {
             struct { Kind : 4; u32 : 16; u32 ra : 6, rb : 6; };
             struct { Kind : 4; u32 edge : 28; };
             struct { Kind : 4; i32 sym : 28; };
+            struct { Kind : 4; i32 blockid : 28; };
             struct { Kind : 4; i32 base : 6; i32 offset : 22; };
             struct { Kind : 4; TypeIndex type : 28; };
             u32 bits;
@@ -1356,6 +1358,17 @@ namespace jasmine {
             return data(syms()[name]);
         }
 
+        inline Operand label(BlockIndex bb) {
+            Operand operand;
+            operand.kind = Operand::Label;
+            operand.blockid = bb;
+            return operand;
+        }
+
+        inline Operand label(Block block) {
+            return label(block.index());
+        }
+
         const TargetInterface& target() const;
 
         SymbolTable& syms();
@@ -2082,6 +2095,8 @@ namespace jasmine {
                 return format(io, "data:", o.function.syms()[o.operand.sym]);
             case Operand::Static:
                 return format(io, "static:", o.function.syms()[o.operand.sym]);
+            case Operand::Label:
+                return format(io, "block:.bb", o.operand.blockid);
             case Operand::Type:
                 return format(io, TypeLogger { o.function, o.operand.type });
             case Operand::Sizeof:

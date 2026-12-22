@@ -16,6 +16,9 @@ namespace clover {
     Type typeOf(AST ast);
     Type typeOf(ChangePosition pos);
 
+    struct InferenceContext;
+    void unify(Type srcType, Type destType, InferenceContext& ctx);
+
     Type evaluateType(Module* module, Function* function, AST ast);
     NOINLINE Artifact* inferAndCheckTypes(Artifact* artifact);
 }

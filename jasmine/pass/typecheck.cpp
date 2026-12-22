@@ -86,6 +86,7 @@ namespace jasmine {
                 case Opcode::BR_NE:
                 case Opcode::BR_INB:
                 case Opcode::BR_OOB:
+                case Opcode::BR_TABLE:
                 case Opcode::STORE:
                 case Opcode::STORE_FIELD:
                 case Opcode::STORE_INDEX:
@@ -200,6 +201,7 @@ namespace jasmine {
                 case Operand::Func:
                 case Operand::Data:
                 case Operand::Static:
+                case Operand::Label:
                 case Operand::Branch:
                     break;
                 default:
@@ -415,6 +417,14 @@ namespace jasmine {
                     checkBranch(block, node, node.operand(3));
                     checkBranch(block, node, node.operand(4));
                     unifyTernary(block, node);
+                    break;
+                case Opcode::BR_TABLE:
+                    if (node.arity() < 2)
+                        break;
+                    checkIsInt(block, node);
+                    for (u32 i = 1; i < node.arity(); i ++)
+                        checkBranch(block, node, node.operand(i));
+                    unify(block, node, node.operand(0), node.type());
                     break;
                 case Opcode::LOAD:
                     if (!validateArityAndDest(block, node, 2))

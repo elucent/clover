@@ -2,6 +2,7 @@
 #include "clover/ast.h"
 #include "clover/lex.h"
 #include "clover/limits.h"
+#include "clover/intrinsic.h"
 #include "clover/scope.h"
 #include "util/config.h"
 
@@ -878,6 +879,7 @@ namespace clover {
                     return module->add(ASTKind::GlobalTypename, Global(entry.index()));
                 else
                     return module->add(ASTKind::Typename, Local(entry.index()));
+            case VariableKind::State:
             case VariableKind::Variable: {
                 if (scope->function && entry.scope->function && entry.scope->function != scope->function) {
                     // The functions are different, so we need to capture this
@@ -910,6 +912,19 @@ namespace clover {
                             return module->add(ASTKind::Capture, Local(i));
                     unreachable("Should've matched against one of our function's captures.");
                 }
+                if (scope->function && scope->function->isCoroutine && entry.scope->function == scope->function) {
+                    // Locals in a coroutine need to be made part of the closure record.
+                    if (entry.kind() == VariableKind::State) {
+                        for (u32 i = 0; i < scope->function->captures.size(); i ++)
+                            if (scope->function->captures[i].index == entry.index())
+                                return module->add(ASTKind::Capture, Local(i));
+                        unreachable("Should've matched against one of our function's captures.");
+                    }
+                    entry.setKind(VariableKind::State);
+                    scope->function->captures.push({ entry.index(), entry.info().type, false, true });
+                    return module->add(ASTKind::Capture, Local(scope->function->captures.size() - 1));
+                }
+                assert(entry.kind() != VariableKind::State);
                 if (entry.isGlobal())
                     return module->add(ASTKind::Global, Global(entry.index()));
                 else
@@ -1738,6 +1753,11 @@ namespace clover {
                 }
                 break;
 
+            case ASTKind::Capture: {
+                AST decl = module->add(ASTKind::VarDecl, patternPos.origin(), scope->index, InvalidType, Missing, pattern.withOrigin(patternPos.origin()), Missing);
+                patternPos.replaceWith(resolve(module, ctx, refTraits, scope, none<AST>(), decl, ExpectValue));
+                break;
+            }
             case ASTKind::Local:
                 patternPos.replaceWith(resolvePatternBinding(module, ctx, refTraits, scope, pattern.varInfo(scope->function).name, patternPos.origin()));
                 break;
@@ -2200,6 +2220,11 @@ namespace clover {
                     assert(entry);
                     entry.setType(ast.type());
                     resolveChild(module, ctx, refTraits, ast, 1, ExpectValue);
+                } else if (ast.child(1).kind() == ASTKind::Capture) {
+                    assert(scope->function->isCoroutine);
+                    auto& capture = scope->function->captures[ast.child(1).variable()];
+                    capture.type = ast.typeIndex();
+                    scope->function->locals[capture.index].type = ast.typeIndex();
                 } else if (ast.child(1).kind() == ASTKind::Local || ast.child(1).kind() == ASTKind::Global) {
                     auto& info = scope->function ? scope->function->locals[ast.child(1).variable()] : scope->module->globals[ast.child(1).variable()];
                     info.type = ast.type().index;
@@ -2399,6 +2424,8 @@ namespace clover {
                 }
 
                 FunctionBuilder builder(module->types, function, returnType, argumentTypes);
+                if (function->isCoroutine)
+                    builder.setCoroutine();
                 Type funcType = module->funType(builder);
                 if (function->isGeneric)
                     function->genericType = funcType.index;

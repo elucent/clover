@@ -239,6 +239,13 @@ namespace jasmine {
                     assert(node.operand(2).isReg() || node.operand(2).isConst());
                     assert(node.operand(3).isLabel());
                     break;
+                case Opcode::BR_TABLE:
+                    assert(node.operands().size() >= 3);
+                    assert(isGp(node.operand(0)) || node.operand(0).kind == Operand::IntConst);
+                    for (u32 i = 1; i < node.arity() - 1; i ++)
+                        assert(node.operand(i).kind == Operand::Branch);
+                    assert(isGp(node.operand(node.arity() - 1)));
+                    break;
                 case Opcode::LOAD:
                 case Opcode::ADDR:
                     assert(node.operands().size() == 2);

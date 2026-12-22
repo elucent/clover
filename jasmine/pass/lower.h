@@ -342,7 +342,7 @@ namespace jasmine {
         Operand first, second;
     };
 
-    Operand fold(Function& fn, Node node, Operand a, Operand b) {
+    inline Operand fold(Function& fn, Node node, Operand a, Operand b) {
         // This is kind of an unfortunate function. As a result of only
         // breaking Sizeof operands into integers here, we can run into
         // situations where instructions have two constant operands, meaning
@@ -480,7 +480,7 @@ namespace jasmine {
         return fn.intConst(result);
     }
 
-    Operand fold(Function& fn, Node node, Operand o) {
+    inline Operand fold(Function& fn, Node node, Operand o) {
         i64 v = fn.intValueOf(o);
         i64 result;
         switch (node.opcode()) {
@@ -497,7 +497,7 @@ namespace jasmine {
         return fn.intConst(result);
     }
 
-    maybe<bool> foldBranch(Function& fn, Node node, Operand a) {
+    inline maybe<bool> foldBranch(Function& fn, Node node, Operand a) {
         if (a.kind != Operand::IntConst)
             return none<bool>();
         i64 av = fn.intValueOf(a);
@@ -511,7 +511,7 @@ namespace jasmine {
         }
     }
 
-    maybe<bool> foldBranch(Function& fn, Node node, Operand a, Operand b) {
+    inline maybe<bool> foldBranch(Function& fn, Node node, Operand a, Operand b) {
         if (a.kind != Operand::IntConst || b.kind != Operand::IntConst)
             return none<bool>();
         i64 av = fn.intValueOf(a), bv = fn.intValueOf(b);
@@ -1343,6 +1343,21 @@ namespace jasmine {
                             moves.addNode(Opcode::BR, VOID, fn.branch(fn.addEdge(moves, ifFalse.destIndex())));
                             fn.removeEdge(ifFalse.index());
                         }
+                        break;
+                    }
+                    case Opcode::BR_TABLE: {
+                        Operand cond = materialize(b, n.type(), operands[0], allocations.scratch0(n));
+                        Operand scratch = operands[0].isReg() ? allocations.scratch0(n) : allocations.scratch1(n);
+                        for (u32 i = 1; i < n.arity(); i ++) {
+                            Edge edge = fn.edge(operands[i].edge);
+                            if (!isTrivialEdge(edge)) {
+                                Block moves = fn.block(edge.destIndex());
+                                makeEdge(fn, moves, edge.index());
+                                auto succ = moves.successor(0);
+                                moves.addNode(Opcode::BR, VOID, fn.branch(succ.index()));
+                            }
+                        }
+                        b.addNode(Opcode::BR_TABLE, n.type(), cond, n.operands().drop(1), scratch);
                         break;
                     }
                     case Opcode::BR_LT:

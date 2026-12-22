@@ -1,6 +1,7 @@
 #include "clover/intrinsic.h"
 #include "clover/ast.h"
 #include "clover/type.h"
+#include "clover/typecheck.h"
 
 namespace clover {
     Function* createSliceNext(Compilation* compilation) {
@@ -9,7 +10,7 @@ namespace clover {
         Type type = FunctionBuilder(types, types->encode<TypeKind::Slice>(NoRefTraits, var), types->encode<TypeKind::Slice>(NoRefTraits, var)).build(types);
 
         Intrinsic intrinsic;
-        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module) -> TypeIndex {
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
             Type var = module->varType();
             return module->funType(module->sliceType(NoRefTraits, var), module->sliceType(NoRefTraits, var)).index;
         };
@@ -26,7 +27,7 @@ namespace clover {
         Type type = FunctionBuilder(types, var, types->encode<TypeKind::Slice>(NoRefTraits, var)).build(types);
 
         Intrinsic intrinsic;
-        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module) -> TypeIndex {
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
             Type var = module->varType();
             return module->funType(var, module->sliceType(NoRefTraits, var)).index;
         };
@@ -43,7 +44,7 @@ namespace clover {
         Type type = FunctionBuilder(types, Bool, types->encode<TypeKind::Slice>(NoRefTraits, var)).build(types);
 
         Intrinsic intrinsic;
-        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module) -> TypeIndex {
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
             Type var = module->varType();
             return module->funType(Bool, module->sliceType(NoRefTraits, var)).index;
         };
@@ -64,7 +65,7 @@ namespace clover {
         Type type = FunctionBuilder(types, types->encode<TypeKind::Slice>(NoRefTraits, var), types->encode<TypeKind::Slice>(NoRefTraits, var)).build(types);
 
         Intrinsic intrinsic;
-        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module) -> TypeIndex {
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
             Type var = module->varType();
             return module->funType(module->sliceType(NoRefTraits, var), module->sliceType(NoRefTraits, var)).index;
         };
@@ -83,7 +84,7 @@ namespace clover {
         Type type = FunctionBuilder(types, types->range(types->get(BottomNumber), types->get(TopInteger)), types->encode<TypeKind::Slice>(NoRefTraits, var)).build(types);
 
         Intrinsic intrinsic;
-        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module) -> TypeIndex {
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
             Type var = module->varType();
             return module->funType(module->rangeType(module->unsignedType(0), module->topIntegerType()), module->sliceType(NoRefTraits, var)).index;
         };
@@ -100,7 +101,7 @@ namespace clover {
         Type type = FunctionBuilder(types, types->get(Bool), types->encode<TypeKind::Slice>(NoRefTraits, var), var).build(types);
 
         Intrinsic intrinsic;
-        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module) -> TypeIndex {
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
             Type var = module->varType();
             return module->funType(module->boolType(), module->sliceType(NoRefTraits, var), var).index;
         };
@@ -130,13 +131,97 @@ namespace clover {
         return new Function(compilation, type.index, MethodContains, true, intrinsic);
     }
 
+    Function* createCoPeek(Compilation* compilation) {
+        auto types = compilation->types;
+        Type ret = types->var();
+        Type var = types->var(types->get(Bottom), FunctionBuilder(types, ret).setCoroutine().build(types));
+        Type type = FunctionBuilder(types, ret, var).build(types);
+
+        Intrinsic intrinsic;
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
+            Type var = module->varType(), ret = module->varType();
+            auto funType = module->funType(var, module->varType(module->bottomType(), FunctionBuilder(module->types, ret).setCoroutine().build(module->types))).index;
+            unify(ret, var, ctx);
+            return funType;
+        };
+        intrinsic.transform = [](Module* module, IndexPair<u32, u32> origin, Scope* scope, const_slice<ASTWord> params, TypeIndex returnType, const_slice<TypeIndex> paramTypes) -> AST {
+            assert(params.size() == 1);
+            return module->add(ASTKind::CoPeek, origin, scope, returnType, params[0]);
+        };
+        return new Function(compilation, type.index, MethodPeek, true, intrinsic);
+    }
+
+    Function* createCoDone(Compilation* compilation) {
+        auto types = compilation->types;
+        Type ret = types->var();
+        Type var = types->var(types->get(Bottom), FunctionBuilder(types, ret).setCoroutine().build(types));
+        Type type = FunctionBuilder(types, Bool, var).build(types);
+
+        Intrinsic intrinsic;
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
+            Type var = module->varType();
+            return module->funType(Bool, var).index;
+        };
+        intrinsic.transform = [](Module* module, IndexPair<u32, u32> origin, Scope* scope, const_slice<ASTWord> params, TypeIndex returnType, const_slice<TypeIndex> paramTypes) -> AST {
+            assert(params.size() == 1);
+            return module->add(ASTKind::CoDone, scope, module->boolType(), params[0]);
+        };
+        return new Function(compilation, type.index, MethodDone, true, intrinsic);
+    }
+
+    Function* createCoNext(Compilation* compilation) {
+        auto types = compilation->types;
+        Type ret = types->var();
+        Type var = types->var(types->get(Bottom), FunctionBuilder(types, ret).setCoroutine().build(types));
+        Type type = FunctionBuilder(types, var, var).build(types);
+
+        Intrinsic intrinsic;
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
+            Type var = module->varType();
+            return module->funType(var, var).index;
+        };
+        intrinsic.transform = [](Module* module, IndexPair<u32, u32> origin, Scope* scope, const_slice<ASTWord> params, TypeIndex returnType, const_slice<TypeIndex> paramTypes) -> AST {
+            assert(params.size() == 1);
+            return module->add(ASTKind::CoNext, origin, scope, paramTypes[0], params[0],
+                module->add(ASTKind::Call, origin, scope, module->type(paramTypes[0]).asFunc().returnType(), params[0]));
+        };
+        return new Function(compilation, type.index, MethodNext, true, intrinsic);
+    }
+
+    Function* createCoIter(Compilation* compilation) {
+        auto types = compilation->types;
+        Type ret = types->var();
+        Type var = types->var(types->get(Bottom), FunctionBuilder(types, ret).setCoroutine().build(types));
+        Type type = FunctionBuilder(types, var, var).build(types);
+
+        Intrinsic intrinsic;
+        intrinsic.typeFactory = [](InferenceContext& ctx, Module* module, u16) -> TypeIndex {
+            Type var = module->varType();
+            return module->funType(var, var).index;
+        };
+        intrinsic.transform = [](Module* module, IndexPair<u32, u32> origin, Scope* scope, const_slice<ASTWord> params, TypeIndex returnType, const_slice<TypeIndex> paramTypes) -> AST {
+            assert(params.size() == 1);
+            return module->add(ASTKind::CoNext, origin, scope, paramTypes[0], params[0],
+                module->add(ASTKind::Call, origin, scope, module->type(paramTypes[0]).asFunc().returnType(), params[0]));
+        };
+        return new Function(compilation, type.index, MethodIter, true, intrinsic);
+    }
+
+    void defineIntrinsic(Scope* scope, Function* function) {
+        defineFunction(scope, function->name, {}, function);
+    }
+
     void addIntrinsicsTo(Scope* scope) {
         Compilation* compilation = scope->module->compilation;
-        scope->addFunction(VariableKind::Function, createSliceNext(compilation));
-        scope->addFunction(VariableKind::Function, createSliceDone(compilation));
-        scope->addFunction(VariableKind::Function, createSlicePeek(compilation));
-        scope->addFunction(VariableKind::Function, createSliceIter(compilation));
-        scope->addFunction(VariableKind::Function, createSliceContains(compilation));
-        scope->addFunction(VariableKind::Function, createSliceSize(compilation));
+        defineIntrinsic(scope, createSliceNext(compilation));
+        defineIntrinsic(scope, createSliceDone(compilation));
+        defineIntrinsic(scope, createSlicePeek(compilation));
+        defineIntrinsic(scope, createSliceIter(compilation));
+        defineIntrinsic(scope, createSliceContains(compilation));
+        defineIntrinsic(scope, createSliceSize(compilation));
+        defineIntrinsic(scope, createCoNext(compilation));
+        defineIntrinsic(scope, createCoDone(compilation));
+        defineIntrinsic(scope, createCoPeek(compilation));
+        defineIntrinsic(scope, createCoIter(compilation));
     }
 }

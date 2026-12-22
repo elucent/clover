@@ -99,6 +99,7 @@ namespace jasmine::amd64 {
                 return BINARY_INT_OP;
             case Opcode::BR_IF:
             case Opcode::BR_IF_NOT:
+            case Opcode::BR_TABLE:
                 return BOOL_BRANCH_OP;
             case Opcode::CONVERT:
             case Opcode::BITCAST: {
@@ -357,6 +358,9 @@ namespace jasmine::amd64 {
             case Opcode::BR_IF:
             case Opcode::BR_IF_NOT:
                 fixImmediates();
+                break;
+            case Opcode::BR_TABLE:
+                unreachable("TODO: Implement br_table.");
                 break;
             case Opcode::CONVERT:
             case Opcode::BITCAST:

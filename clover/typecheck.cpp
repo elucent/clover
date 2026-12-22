@@ -884,6 +884,17 @@ namespace clover {
         return evaluation.isKnownValue() ? fromType(naturalType(module, evaluation)) : evaluation;
     }
 
+    void unify(Type srcType, Type destType, InferenceContext& ctx) {
+        if UNLIKELY(config::verboseUnify >= 3)
+            println("[TYPE]\tUnifying ", srcType, " onto ", destType, ", constraining, coercing");
+        auto result = srcType.unifyOnto(destType, ctx.constraints, Constraining);
+
+        if (!result) {
+            printTypeVariableState(srcType.types);
+            type_error("Failed to unify ", srcType, " onto ", destType);
+        }
+    }
+
     void unify(Type srcType, Type destType, AST ast, InferenceContext& ctx) {
         if UNLIKELY(config::verboseUnify >= 3)
             println("[TYPE]\tUnifying ", srcType, " onto ", destType, " at ", ASTWithPos(ast), ", constraining, coercing");
@@ -1106,6 +1117,8 @@ namespace clover {
 
     void addImplicitReturns(InferenceContext& ctx, Type returnType, AST parent, AST node, ChangePosition toChange) {
         Module* module = node.module;
+        if (parent.function()->isCoroutine)
+            return;
         switch (node.kind()) {
             case ASTKind::IfElse:
                 addImplicitReturns(ctx, returnType, node, node.child(1), { node, 1 });
@@ -1378,6 +1391,11 @@ namespace clover {
                 // scheduling purposes that depends on this expression's type.
                 auto refinedType = module->varType(ast);
                 ctx.ensureResolved(refinedType);
+                if (ast.child(0).kind() == ASTKind::ResolvedFunction
+                    && ast.child(0).resolvedFunction()->isGeneric
+                    && !ast.child(0).resolvedFunction()->isVariadic) {
+                    unify(ast.child(0).resolvedFunction()->type().cloneExpand(), ast.type(), ast, ctx);
+                }
                 ctx.constraints->constrainOrder(ast.type(), refinedType);
                 return fromNodeType(ast);
             }
@@ -2108,6 +2126,7 @@ namespace clover {
                 if (ast.child(1).kind() != ASTKind::Missing
                     && ast.child(1).kind() != ASTKind::Local
                     && ast.child(1).kind() != ASTKind::Global
+                    && ast.child(1).kind() != ASTKind::Capture
                     && ast.child(1).kind() != ASTKind::Uninit) {
                     assert(!ast.child(2).missing());
                     varType = module->varType(ast);
@@ -2177,11 +2196,16 @@ namespace clover {
 
             // Control statements
 
+            case ASTKind::Yield:
             case ASTKind::Return: {
                 ast.setType(module->bottomType());
                 Type funType = function->type();
                 assert(funType.isFunc());
                 valueType = ast.child(0).missing() ? module->voidType() : toType(module, inferChild(ctx, function, ast, 0)).type(module);
+                if (ast.kind() == ASTKind::Yield) {
+                    assert(function->isCoroutine);
+                    assert(function->type().asFunc().isCoroutine());
+                }
                 unify(valueType, funType.asFunc().returnType(), ast, ctx);
                 return fromType(module->bottomType());
             }
@@ -2525,7 +2549,7 @@ namespace clover {
             parameters.setChild(i, resolveNode(newScope, parameters, parameters.child(i)));
             if (i == parameters.arity() - 1 && variadicParameters) {
                 for (u32 j = 0; j < *variadicParameters; j ++) {
-                    auto var = newFunction->addTemp();
+                    auto var = module->addTempNode(newFunction);
                     additionalParameters.push(module->add(ASTKind::VarDecl, parameters.indexedChild(i).origin(), newScope, InvalidType, module->clone(parameters.child(i).indexedChild(0)), var, Missing).reconstituteOrigin());
                 }
                 break;
@@ -2558,7 +2582,10 @@ namespace clover {
 
         newDecl.setChild(0, resolveNode(newScope, newDecl, newDecl.child(0)));
         Type returnType = newDecl.child(0).missing() ? module->varType() : evaluateType(module, newScope->function, newDecl.child(0));
-        return module->funType(newFunction, returnType, parameterTypes);
+        auto builder = FunctionBuilder(module->types, newFunction, returnType, parameterTypes);
+        if (newFunction->isCoroutine)
+            builder.setCoroutine();
+        return builder.build(module->types);
     }
 
     Scope* functionDefiningParent(Scope* defScope, Scope* scope) {
@@ -2850,8 +2877,11 @@ namespace clover {
         AST oldDecl = module->node(generic->decl);
         AST newDecl = module->add(ASTKind::FunDecl, oldDecl.origin(), InvalidScope, InvalidType, module->clone(oldDecl.child(0)), Missing, module->clone(oldDecl.child(2)), module->clone(oldDecl.child(3)), module->clone(oldDecl.child(4)));
         Function* newFunction = module->addFunction(newDecl, generic->parent, generic->name);
+        if (generic->name == InvalidSymbol)
+            newFunction->anonymousIndex = generic->anonymousIndex;
         newFunction->isInstantiation = true;
         newFunction->generic = generic;
+        newFunction->isCoroutine = generic->isCoroutine;
         newDecl.setChild(1, module->add(ASTKind::ResolvedFunction, newFunction));
         Scope* oldScope = oldDecl.scope();
         Scope* newScope = module->addScope(ScopeKind::Function, newDecl.node, oldDecl.scope()->parent, newFunction);
@@ -2870,6 +2900,7 @@ namespace clover {
             newScope->entries.put(e.key, e.value);
             newScope->inTable.add(e.key.symbol);
         }
+        newFunction->captures.append(generic->captures);
 
         // Ensure our new scope is associated with our parameters/return type.
         newDecl.setScope(newScope);
@@ -3774,10 +3805,11 @@ namespace clover {
                 } else {
                     vec<IndexedAST> iterables, setups;
                     for (u32 i = 0; i < ast.arity() - 1; i ++) switch (ast.child(i).kind()) {
-                        case ASTKind::IteratorBinding:
-                            iterables.push(function ? module->add(ASTKind::Local, function->addTemp(ast.child(i).typeIndex())).withOrigin(ast.child(0).childOrigin(1)) : module->add(ASTKind::Global, module->addTemp(ast.child(i).typeIndex())).withOrigin(ast.child(0).childOrigin(1)));
+                        case ASTKind::IteratorBinding: {
+                            iterables.push(module->addTempNode(function, ast.child(i).typeIndex()).withOrigin(ast.child(0).childOrigin(1)));
                             setups.push(module->add(ASTKind::VarDecl, ast.child(i).childOrigin(1), ast.scope(), iterables.back().typeIndex(function), Missing, iterables.back(), ast.child(i).indexedChild(1)).reconstituteOrigin());
                             break;
+                        }
                         case ASTKind::RangeIncrBinding:
                         case ASTKind::RangeDecrBinding: {
                             auto lt = inferredType(ctx, function, ast.child(i).child(0)), rt = inferredType(ctx, function, ast.child(i).child(2));
@@ -3786,12 +3818,22 @@ namespace clover {
                             auto lv = module->add(ASTKind::VarDecl, ast.child(i).childOrigin(0), ast.scope(), InvalidType, Missing, iterables[iterables.size() - 2], ast.child(i).indexedChild(0)).reconstituteOrigin();
                             auto rv = module->add(ASTKind::VarDecl, ast.child(i).childOrigin(2), ast.scope(), InvalidType, Missing, iterables[iterables.size() - 1], ast.child(i).indexedChild(2)).reconstituteOrigin();
                             lv.setType(module->varType((AST)lv));
-                            ctx.ensureResolved(lv.type());
-                            (function ? function->locals[lv.child(1).variable()] : module->globals[lv.child(1).variable()]).type = lv.type().index;
-                            unify(lt, lv, ctx);
                             rv.setType(module->varType((AST)rv));
+                            ctx.ensureResolved(lv.type());
                             ctx.ensureResolved(rv.type());
-                            (function ? function->locals[rv.child(1).variable()] : module->globals[rv.child(1).variable()]).type = rv.type().index;
+                            if (function && function->isCoroutine) {
+                                auto& lc = function->captures[lv.child(1).variable()];
+                                auto& rc = function->captures[rv.child(1).variable()];
+                                lc.type = function->locals[lc.index].type = lv.typeIndex();
+                                rc.type = function->locals[rc.index].type = rv.typeIndex();
+                            } else if (function) {
+                                function->locals[lv.child(1).variable()].type = lv.typeIndex();
+                                function->locals[rv.child(1).variable()].type = rv.typeIndex();
+                            } else {
+                                module->globals[lv.child(1).variable()].type = lv.typeIndex();
+                                module->globals[rv.child(1).variable()].type = rv.typeIndex();
+                            }
+                            unify(lt, lv, ctx);
                             unify(rt, rv, ctx);
                             setups.push(lv, rv);
                             break;
@@ -3910,8 +3952,10 @@ namespace clover {
                     ast.scope()->owner = loop.node;
                     for (u32 i = 0; i < loop.arity(); i ++)
                         computeScopes(module, loop.scope(), loop.child(i));
+                    // println("Unresolved loop is \n", Multiline(loop));
                     for (u32 i = 0; i < loop.arity(); i ++)
                         loop.setChild(i, resolveNode(loop.scope(), loop, loop.child(i)));
+                    // println("Resolved loop is\n", Multiline(loop));
                     for (u32 i = 0; i < loop.arity(); i ++)
                         inferChild(ctx, function, loop, i);
                     // println("Inferred loop is\n", Multiline(loop));
@@ -4262,9 +4306,9 @@ namespace clover {
                             auto type = eliminateRange(arg);
                             AST binding;
                             if (ast.function())
-                                binding = module->add(ASTKind::Bind, ast.childOrigin(1), ast.scope(), type, ast.function()->addTemp(type.index), ast.indexedChild(1));
+                                binding = module->add(ASTKind::Bind, ast.childOrigin(1), ast.scope(), type, module->addTempNode(ast.function(), type.index), ast.indexedChild(1));
                             else
-                                binding = module->add(ASTKind::Bind, ast.childOrigin(1), ast.scope(), type, module->addTemp(type.index), ast.indexedChild(1));
+                                binding = module->add(ASTKind::Bind, ast.childOrigin(1), ast.scope(), type, module->addTempNode(nullptr, type.index), ast.indexedChild(1));
                             ast.setChild(1, module->add(ASTKind::AddressOf, ast.childOrigin(1), ast.scope(), module->ptrType(type), binding.reconstituteOrigin()));
                             break;
                         }
@@ -4280,8 +4324,6 @@ namespace clover {
                 FunctionType funcType;
 
                 if (resolution.isIntrinsic() && resolution.intrinsic->isGeneric) {
-                    if UNLIKELY(config::verboseInstantiation)
-                        println("[TYPE]\tInstantiated intrinsic ", module->str(resolution.intrinsic->name), " in call ", ast, " with type ", module->type(resolution.type));
                     Constraints constraints(module, module->types, ctx.constraints->depth + 1);
                     InferenceContext intrinsicCtx;
                     intrinsicCtx.constraints = &constraints;
@@ -4290,8 +4332,16 @@ namespace clover {
                     intrinsicCtx.instantiatedFunctions = ctx.instantiatedFunctions;
                     intrinsicCtx.parent = &ctx;
 
-                    Type funcType = module->type(resolution.intrinsic->intrinsic.typeFactory(intrinsicCtx, module));
                     u32 nonTypeParameterCount = 0;
+                    for (u32 i = 1; i < ast.arity(); i ++) {
+                        if (!isTypeParameter(function, ast.child(i)))
+                            nonTypeParameterCount ++;
+                    }
+
+                    Type funcType = module->type(resolution.intrinsic->intrinsic.typeFactory(intrinsicCtx, module, nonTypeParameterCount));
+                    if UNLIKELY(config::verboseInstantiation)
+                        println("[TYPE]\tInstantiated intrinsic ", module->str(resolution.intrinsic->name), " in call ", ast, " with type ", funcType);
+                    nonTypeParameterCount = 0;
                     for (u32 i = 1; i < ast.arity(); i ++) {
                         if (isTypeParameter(function, ast.child(i)))
                             continue;
@@ -4312,7 +4362,7 @@ namespace clover {
                     ctx.checkLater(ast);
                     return RefineSuccess;
                 } else if (resolution.intrinsic) {
-                    funcType = module->type(resolution.intrinsic->intrinsic.typeFactory(ctx, module)).asFunc();
+                    funcType = resolution.intrinsic->type().asFunc();
                     ast.setChild(0, module->add(ASTKind::ResolvedFunction, resolution.intrinsic));
                     ctx.checkLater(ast);
                 } else

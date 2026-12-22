@@ -147,6 +147,7 @@ namespace clover {
         /* Declarations */ \
         macro(VarDecl, varDecl, var, false, 3) /* Type? Name Init? */ \
         macro(FunDecl, funDecl, fun, false, 5) /* Type? Name ArgsTuple Raises? Body */ \
+        macro(CoroutineDecl, coroutineDecl, cofun, false, 5) /* Just used to mark that a FunDecl is a coroutine between parsing and scope resolution. */ \
         macro(Lambda, lambda, lambda, false, 2) /* Interstitial construct that expands to a Do during scope resolution. */ \
         macro(GenericFunDecl, genericFunDecl, generic_fun, false, 5) /* Type? Link? ArgsTuple Raises? Body */ \
         macro(ConstVarDecl, constVarDecl, const_var, false, 2) \
@@ -188,6 +189,10 @@ namespace clover {
         macro(Continue, continue, continue, false, 0) \
         macro(Multibreak, multibreak, multibreak, false, -1) \
         macro(Return, return, return, false, 1) \
+        macro(Yield, yield, yield, false, 1) \
+        macro(CoNext, coNext, co_next, false, 2) \
+        macro(CoPeek, coPeek, co_peek, false, 1) \
+        macro(CoDone, coDone, co_done, false, 1) \
         macro(Raise, raise, raise, false, 1) \
         macro(On, on, on, false, 2) \
         macro(Case, case, case, false, 2) \
@@ -1115,7 +1120,7 @@ namespace clover {
 
     struct InferenceContext;
 
-    using IntrinsicTypeFactory = TypeIndex(*)(InferenceContext&, Module*);
+    using IntrinsicTypeFactory = TypeIndex(*)(InferenceContext&, Module*, u16);
     using IntrinsicTransformer = AST(*)(Module*, IndexPair<u32, u32>, Scope*, const_slice<ASTWord>, TypeIndex, const_slice<TypeIndex>);
 
     struct Intrinsic {
@@ -1133,7 +1138,7 @@ namespace clover {
     struct Capture {
         u32 index;
         TypeIndex type : 24;
-        bool byRef;
+        u32 byRef : 1, isState : 1, pad : 6;
     };
 
     struct Function {
@@ -1141,7 +1146,7 @@ namespace clover {
         Module* module;
         Function* parent;
         NodeIndex decl;
-        u32 index, globalIndex;
+        u32 index, globalIndex, anonymousIndex;
         TypeIndex typeIndex = InvalidType;
         Symbol name, mangledName = InvalidSymbol;
         vec<VariableInfo, 8> locals;
@@ -1150,7 +1155,7 @@ namespace clover {
         vec<NodeIndex> constDeclOrder;
         vec<NodeIndex, 4> typeParameterDecls;
         u32 numTemps = 0;
-        u32 isConst : 1 = 0, isGeneric : 1 = 0, isInstantiation : 1 = 0, noMangling : 1 = 0, isVariadic : 1 = 0;
+        u32 isConst : 1 = 0, isGeneric : 1 = 0, isInstantiation : 1 = 0, noMangling : 1 = 0, isVariadic : 1 = 0, isCoroutine : 1 = 0;
         Function* generic = nullptr; // Generic version of this function we were instantiated from, if applicable.
         u64 genericHash = 0; // Hash of this function's body, used as a discriminator for the binary symbols of its instantiations.
         AST thisOperand;
@@ -1251,7 +1256,7 @@ namespace clover {
             info.defScope = scope;
             info.index = index;
             locals.push(info);
-            captures.push({ locals.size() - 1, type, false });
+            captures.push({ locals.size() - 1, type, false, false });
             return Local(locals.size() - 1);
         }
 
@@ -2130,7 +2135,8 @@ namespace clover {
             setupOrigins(result, origin, args...);
             assert(nodeScopes.size());
             nodeScopes.push(scope);
-            assert(!nodeTypes.size());
+            if (nodeTypes.size())
+                nodeTypes.push(InvalidType);
             return result;
         }
 
@@ -2660,8 +2666,13 @@ namespace clover {
         }
 
         inline IndexedAST addTempNode(Function* function, TypeIndex type) {
-            if (function)
+            if (function) {
+                if (function->isCoroutine) {
+                    function->addTemp(type);
+                    return add(ASTKind::Capture, Local(function->captures.size() - 1)).positionless();
+                }
                 return add(ASTKind::Local, function->addTemp(type)).positionless();
+            }
             return add(ASTKind::Global, addTemp(type)).positionless();
         }
 
@@ -2670,8 +2681,13 @@ namespace clover {
         }
 
         inline IndexedAST addTempNode(Function* function) {
-            if (function)
+            if (function) {
+                if (function->isCoroutine) {
+                    function->addTemp();
+                    return add(ASTKind::Capture, Local(function->captures.size() - 1)).positionless();
+                }
                 return add(ASTKind::Local, function->addTemp()).positionless();
+            }
             return add(ASTKind::Global, addTemp()).positionless();
         }
 
@@ -2830,12 +2846,22 @@ namespace clover {
         array<i8, 64> buf;
         Symbol name = module->sym(prints(buf, '_', numTemps ++));
         VariableInfo info;
-        info.type = type;
-        info.scope = VariableInfo::Local;
-        info.kind = VariableInfo::Temp;
-        info.decl = InvalidNode;
-        info.name = name;
-        locals.push(info);
+        if (isCoroutine) {
+            info.type = type;
+            info.scope = VariableInfo::Local;
+            info.kind = VariableInfo::State;
+            info.decl = InvalidNode;
+            info.name = name;
+            locals.push(info);
+            captures.push({ .index = locals.size() - 1, .type = type, .byRef = false, .isState = true });
+        } else {
+            info.type = type;
+            info.scope = VariableInfo::Local;
+            info.kind = VariableInfo::Temp;
+            info.decl = InvalidNode;
+            info.name = name;
+            locals.push(info);
+        }
         return Local(locals.size() - 1);
     }
 
@@ -2865,9 +2891,13 @@ namespace clover {
     inline Function::Function(Compilation* compilation_in, TypeIndex type_in, Symbol name_in, bool isGeneric_in, Intrinsic intrinsic_in):
         compilation(compilation_in), module(nullptr), parent(nullptr), decl(InvalidNode), typeIndex(type_in), name(name_in), isConst(false), isGeneric(isGeneric_in), intrinsic(intrinsic_in) {
         globalIndex = compilation->numFunctions ++;
+        if (name == InvalidSymbol)
+            anonymousIndex = module->compilation->numAnonymousFunctions ++;
     }
 
     inline void Function::markCaptureByRef(u32 capture) {
+        if (captures[capture].isState)
+            return;
         captures[capture].byRef = true;
         const auto& info = locals[captures[capture].index];
         if (info.expand(module).kind == VariableKind::Capture) {
@@ -2904,8 +2934,10 @@ namespace clover {
             nameNode = nameNode.child(1);
         if (isIdentifier(nameNode))
             name = nameNode.symbol();
-        else
+        else {
             name = InvalidSymbol;
+            anonymousIndex = module->compilation->numAnonymousFunctions ++;
+        }
         isConst = module->node(decl).kind() == ASTKind::ConstFunDecl;
         globalIndex = module->compilation->numFunctions ++;
     }
@@ -2913,6 +2945,8 @@ namespace clover {
     inline Function::Function(Module* module_in, Function* parent_in, NodeIndex decl_in, Symbol name_in):
         compilation(module_in->compilation), module(module_in), parent(parent_in), decl(decl_in), name(name_in) {
         isConst = module->node(decl).kind() == ASTKind::ConstFunDecl;
+        if (name == InvalidSymbol)
+            anonymousIndex = module->compilation->numAnonymousFunctions ++;
         globalIndex = module->compilation->numFunctions ++;
     }
 
@@ -3600,7 +3634,7 @@ namespace clover {
                     info = &info->expand(module);
                 io = format(io, capture.byRef ? "^&" : "^", module->str(info->name), '/', ast.variable());
                 if (shouldPrintType)
-                    io = format(io, typeColor, ":", module->type(info->type), typeReset);
+                    io = format(io, typeColor, ":", module->type(capture.type), typeReset);
                 return io;
             }
             case ASTKind::Global:
@@ -3743,8 +3777,8 @@ namespace clover {
     template<typename IO, typename Format = Formatter<IO>>
     inline IO format_impl(IO io, Function* const& func) {
         if (func->name == InvalidSymbol)
-            return format(io, "<fun", func->globalIndex, '>');
-        return format(io, func->module->str(func->name));
+            return format(io, "<fun", func->anonymousIndex, '>');
+        return format(io, func->compilation->str(func->name));
     }
 
     struct ASTWithPos {

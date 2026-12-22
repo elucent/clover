@@ -2742,3 +2742,24 @@ i32 test2():
     auto test2 = lookup<i32()>("test2()i32", exec);
     ASSERT_EQUAL(test2(), 15);
 }
+
+TEST(codegen_coroutine_fold) {
+    auto instance = COMPILE(R"(
+fun fold(xs, i, f):
+    fun g(x):
+        var acc: i
+        while true:
+            acc = f(acc, x)
+            yield acc
+    var result
+    result = g(x) for x in xs
+    return result
+
+i32 test():
+    return [1, 2, 3, 4].fold(1, ? * ?)
+)");
+
+    auto exec = load(instance.artifact);
+    auto test = lookup<i32()>("test()i32", exec);
+    ASSERT_EQUAL(test(), 24);
+}

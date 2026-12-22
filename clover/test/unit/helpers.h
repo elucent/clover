@@ -76,6 +76,16 @@ struct ExpectErrorsScope {
 #define ASSERT_NO_ERRORS(instance) do { if (instance.artifact->hasErrors()) { reportErrors(instance.artifact); ASSERT(false); return; } } while (false)
 #define ASSERT_NO_ERRORS_ARTIFACT(artifact) [&] { if (!inExpectErrorsScope) { if (artifact->hasErrors()) { reportErrors(artifact); ASSERT(false); } } } ()
 
+template<typename Ret, typename... Args>
+struct clfunc {
+    Ret(*fptr)(Args..., void*);
+    void* closure;
+
+    Ret operator()(Args... args) {
+        return fptr(args..., closure);
+    }
+};
+
 #define LEX(str) \
     OwnedArtifact([&]() -> Artifact* { \
         Compilation* compilation = new Compilation(); \

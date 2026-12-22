@@ -166,6 +166,9 @@ JASMINE_EXPORT JasmineOperand jasmine_static_ref(JasmineFunction function, const
 // Returns an encoded operand referencing a global constant value by name.
 JASMINE_EXPORT JasmineOperand jasmine_data_ref(JasmineFunction function, const char* name, size_t name_length);
 
+// Returns an encoded operand referencing the starting address of a block.
+JASMINE_EXPORT JasmineOperand jasmine_block_ref(JasmineFunction function, JasmineBlock block);
+
 // Defines a new virtual register within the provided function and returns it
 // as an encoded operand.
 JASMINE_EXPORT JasmineOperand jasmine_variable(JasmineFunction function);
@@ -187,6 +190,7 @@ JASMINE_EXPORT jasmine_bool_t jasmine_is_sizeof(JasmineOperand operand);
 JASMINE_EXPORT jasmine_bool_t jasmine_is_function_ref(JasmineOperand operand);
 JASMINE_EXPORT jasmine_bool_t jasmine_is_static_ref(JasmineOperand operand);
 JASMINE_EXPORT jasmine_bool_t jasmine_is_data_ref(JasmineOperand operand);
+JASMINE_EXPORT jasmine_bool_t jasmine_is_label_ref(JasmineOperand operand);
 JASMINE_EXPORT jasmine_bool_t jasmine_is_variable(JasmineOperand operand);
 JASMINE_EXPORT jasmine_bool_t jasmine_is_valid_operand(JasmineOperand operand);
 
@@ -257,6 +261,7 @@ JASMINE_EXPORT JasmineNode jasmine_create_br_gt(JasmineFunction function, Jasmin
 JASMINE_EXPORT JasmineNode jasmine_create_br_ge(JasmineFunction function, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse);
 JASMINE_EXPORT JasmineNode jasmine_create_br_eq(JasmineFunction function, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse);
 JASMINE_EXPORT JasmineNode jasmine_create_br_ne(JasmineFunction function, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse);
+JASMINE_EXPORT JasmineNode jasmine_create_br_table(JasmineFunction function, JasmineType type, JasmineOperand cond, JasmineEdge* edges, size_t edge_count);
 JASMINE_EXPORT JasmineNode jasmine_create_call(JasmineFunction function, JasmineType type, JasmineOperand dest, JasmineOperand callee, JasmineOperand* arguments, size_t argument_count);
 JASMINE_EXPORT JasmineNode jasmine_create_call_void(JasmineFunction function, JasmineType type, JasmineOperand callee, JasmineOperand* arguments, size_t argument_count);
 JASMINE_EXPORT JasmineNode jasmine_create_ret(JasmineFunction function, JasmineType type, JasmineOperand return_value);
@@ -590,6 +595,7 @@ JASMINE_EXPORT void jasmine_append_br_gt(JasmineBuilder builder, JasmineType typ
 JASMINE_EXPORT void jasmine_append_br_ge(JasmineBuilder builder, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse);
 JASMINE_EXPORT void jasmine_append_br_eq(JasmineBuilder builder, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse);
 JASMINE_EXPORT void jasmine_append_br_ne(JasmineBuilder builder, JasmineType type, JasmineOperand left, JasmineOperand right, JasmineEdge ifTrue, JasmineEdge ifFalse);
+JASMINE_EXPORT void jasmine_append_br_table(JasmineBuilder builder, JasmineType type, JasmineOperand cond, JasmineEdge* edges, size_t edge_count);
 JASMINE_EXPORT void jasmine_append_call(JasmineBuilder builder, JasmineType type, JasmineOperand dest, JasmineOperand callee, JasmineOperand* arguments, size_t argument_count);
 JASMINE_EXPORT void jasmine_append_call_void(JasmineBuilder builder, JasmineType type, JasmineOperand callee, JasmineOperand* arguments, size_t argument_count);
 JASMINE_EXPORT void jasmine_append_ret(JasmineBuilder builder, JasmineType type, JasmineOperand return_value);

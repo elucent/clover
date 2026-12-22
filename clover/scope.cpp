@@ -602,6 +602,10 @@ namespace clover {
                 ast.setScope(currentScope);
                 computeScopes(module, currentScope, ast.child(0));
                 break;
+            case ASTKind::Yield:
+                ast.setScope(currentScope);
+                computeScopes(module, currentScope, ast.child(0));
+                break;
             case ASTKind::Add:
             case ASTKind::Sub:
             case ASTKind::Mul: // Can arise due to certain syntaxes.
@@ -836,6 +840,7 @@ namespace clover {
                     computeScopes(module, imports, currentScope, ast.child(2));
                 break;
             }
+            case ASTKind::CoroutineDecl:
             case ASTKind::FunDecl: {
                 AST name = ast.child(1);
                 if (name.kind() == ASTKind::GetField) // Method-style function declaration. We don't worry about it in this pass.
@@ -845,6 +850,8 @@ namespace clover {
                 Function* function = module->addFunction(ast, currentScope->function);
                 Scope* newScope = module->addScope(ScopeKind::Function, ast.node, currentScope, function);
                 function->noMangling = name.kind() == ASTKind::Literal;
+                function->isCoroutine = ast.kind() == ASTKind::CoroutineDecl;
+                ast.setKind(ASTKind::FunDecl);
 
                 if (isIdentifier(name))
                     defineFunction(currentScope, name.symbol(), ast, function);
