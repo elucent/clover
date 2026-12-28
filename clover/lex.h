@@ -6,59 +6,6 @@
 #include "util/sym.h"
 
 namespace clover {
-    struct Pos {
-        static constexpr const u32 MaximumLine = (1 << 20) - 1;
-        static constexpr const u32 MaximumColumn = (1 << 12) - 1;
-
-        union {
-            struct { u32 line : 20, column : 12; };
-            u32 bits;
-        };
-
-        inline Pos() = default;
-
-        inline Pos(u32 line_in, u32 column_in):
-            line(line_in), column(column_in) {
-            assert(line_in <= MaximumLine);
-            assert(column_in <= MaximumColumn);
-        }
-
-        inline bool operator==(const Pos& other) const {
-            return line == other.line && column == other.column;
-        }
-
-        inline bool operator!=(const Pos& other) const {
-            return line != other.line || column != other.column;
-        }
-
-        inline Pos withOffset(u32 columnShift) {
-            return { line, column + columnShift };
-        }
-
-        inline u32 encode() {
-            return bits;
-        }
-
-        static inline Pos decode(u32 u) {
-            Pos pos;
-            pos.bits = u;
-            return pos;
-        }
-    };
-
-    struct PosRange {
-        Pos start, end;
-
-        inline PosRange() {}
-
-        inline PosRange(Pos start_in, Pos end_in):
-            start(start_in), end(end_in) {}
-
-        inline PosRange(PosRange start, Pos end): PosRange(start.start, end) {}
-        inline PosRange(Pos start, PosRange end): PosRange(start, end.end) {}
-        inline PosRange(PosRange start, PosRange end): PosRange(start.start, end.end) {}
-    };
-
     struct Token {
         Symbol token;
         Pos pos;
@@ -96,22 +43,17 @@ namespace clover {
             Token(token_in), index(index_in) {}
     };
 
-    template<typename IndexSourceA, typename IndexSourceB>
-    struct IndexPair {
-        IndexSourceA first;
-        IndexSourceB second;
+    inline IndexPair<u32, u32> getOrigin(IndexPair<u32, u32> pos) {
+        return pos;
+    }
 
-        inline IndexPair() = default;
+    inline IndexPair<u32, u32> getOrigin(IndexedToken token) {
+        return { token.index, token.index };
+    }
 
-        inline IndexPair(const IndexSourceA& first_in, const IndexSourceB& second_in):
-            first(first_in), second(second_in) {}
-    };
-
-    enum class NoOriginTag {
-        NoOrigin
-    };
-
-    using enum NoOriginTag;
+    inline IndexPair<u32, u32> getOrigin(NoOriginTag n) {
+        return { IndexedToken::InvalidIndex, IndexedToken::InvalidIndex };
+    }
 
     struct Tokens : public ArtifactData {
         const_slice<i8> source;

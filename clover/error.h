@@ -1,14 +1,15 @@
 #ifndef CLOVER_ERROR_H
 #define CLOVER_ERROR_H
 
-#include "clover/lex.h"
 #include "clover/limits.h"
 #include "util/str.h"
 #include "util/config.h"
+#include "clover/location.h"
 
 namespace clover {
     struct AST;
     struct ChangePosition;
+    struct ArtifactData;
 
     struct Note {
         ArtifactData* module;
@@ -55,8 +56,8 @@ namespace clover {
     };
 
     struct Error : public Note {
-        Error* next;
-        vec<Note*, 2> notes;
+        own<Error> next;
+        vec<own<Note>, 2> notes;
 
         inline Error(ArtifactData* module_in, Pos pos_in, const_slice<i8> message_in):
             Note(module_in, pos_in, message_in), next(nullptr) {}
@@ -91,12 +92,6 @@ namespace clover {
         PREVENT_COPYING(Error);
         PREVENT_MOVING(Error);
 
-        inline ~Error() {
-            if (next)
-                delete next;
-            for (Note* note : notes) delete note;
-        }
-
         template<typename... Args>
         inline Error& note(ArtifactData* module, Pos pos, const Args&... args);
         template<typename OriginLike, typename... Args>
@@ -107,51 +102,9 @@ namespace clover {
         inline Error& note(ArtifactData* module, ChangePosition ast, const Args&... args);
     };
 
-    inline IndexPair<u32, u32> getOrigin(IndexPair<u32, u32> pos) {
-        return pos;
-    }
-
-    inline IndexPair<u32, u32> getOrigin(IndexedToken token) {
-        return { token.index, token.index };
-    }
-
-    inline IndexPair<u32, u32> getOrigin(NoOriginTag n) {
-        return { IndexedToken::InvalidIndex, IndexedToken::InvalidIndex };
-    }
-
     struct IndexedAST;
 
     inline IndexPair<u32, u32> getOrigin(IndexedAST ast);
-
-    template<typename... Args>
-    inline Error& error(ArtifactData* module, Pos pos, const Args&... args) {
-        Error* error = new Error(module, pos, args...);
-        module->addError(error);
-        if UNLIKELY(config::reportErrorsImmediately)
-            reportErrorsAndExit(module);
-        return *error;
-    }
-
-    template<typename... Args>
-    inline Error& Error::note(ArtifactData* module, Pos pos, const Args&... args) {
-        notes.push(new Note(module, pos, args...));
-        return *this;
-    }
-
-    template<typename OriginLike, typename... Args>
-    inline Error& error(ArtifactData* module, OriginLike origin, const Args&... args) {
-        Error* error = new Error(module, getOrigin(origin), args...);
-        module->addError(error);
-        if UNLIKELY(config::reportErrorsImmediately)
-            reportErrorsAndExit(module);
-        return *error;
-    }
-
-    template<typename OriginLike, typename... Args>
-    inline Error& Error::note(ArtifactData* module, OriginLike origin, const Args&... args) {
-        notes.push(new Note(module, getOrigin(origin), args...));
-        return *this;
-    }
 
     template<typename... Args>
     inline Error& error(ArtifactData* module, AST ast, const Args&... args);

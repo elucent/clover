@@ -119,33 +119,29 @@ namespace clover {
             print(compilation->str(artifact->name));
     }
 
-    void ArtifactData::addError(Error* error) {
-        error->next = errors;
-        errors = error;
+    Error& ArtifactData::addError(own<Error>&& error) {
+        error->next = move(errors);
+        errors = move(error);
         if (++ numErrors >= 20) {
             reportErrors(this);
             ::print("[");
-            printArtifactName(error->module->artifact);
+            printArtifactName(errors->module->artifact);
             ::println(":-] " BOLDRED "error" RESET ": Too many errors reported; exiting now.");
             process::exit(1);
         }
+        return *errors;
     }
 
-    void ArtifactData::takeErrors(vec<Error*>& collector) {
+    void ArtifactData::takeErrors(vec<own<Error>>& collector) {
         while (errors) {
-            Error* node = errors;
-            errors = node->next;
-            node->next = nullptr;
-            collector.push(node);
+            own<Error> node = move(errors);
+            errors = move(node->next);
+            collector.push(move(node));
         }
     }
 
     void ArtifactData::clearErrors() {
-        while (errors) {
-            Error* node = errors;
-            errors = node->next;
-            delete node;
-        }
+        errors = nullptr;
         numErrors = 0;
     }
 
@@ -256,19 +252,19 @@ namespace clover {
         }
     }
 
-    pair<maybe<Pos>, maybe<Pos>> extractPositions(Note* note) {
+    pair<maybe<Pos>, maybe<Pos>> extractPositions(const Note& note) {
         maybe<Pos> start, end;
-        if (!note->isPos) {
-            Module* module = (Module*)note->module;
+        if (!note.isPos) {
+            Module* module = (Module*)note.module;
             IndexPair<u32, u32> bounds;
-            if (note->isNode) {
-                AST node = module->node(note->node);
-                if (note->child != -1)
-                    bounds = node.childOrigin(note->child);
+            if (note.isNode) {
+                AST node = module->node(note.node);
+                if (note.child != -1)
+                    bounds = node.childOrigin(note.child);
                 else
                     bounds = node.origin();
             } else
-                bounds = note->origin;
+                bounds = note.origin;
             auto tokens = module->ensureTokens();
             if (bounds.first < tokens.size()) {
                 Pos pos = tokens[bounds.first].pos;
@@ -283,60 +279,60 @@ namespace clover {
                 end = some<Pos>(pos);
             }
         } else
-            start = end = some<Pos>(note->pos);
+            start = end = some<Pos>(note.pos);
         return { start, end };
     }
 
-    void reportNote(Artifact* artifact, Note* note) {
+    void reportNote(Artifact* artifact, const Note& note) {
         print("[");
-        printArtifactName(note->module->artifact);
+        printArtifactName(note.module->artifact);
         const auto& [start, end] = extractPositions(note);
         if (start)
             print(":", start->line + 1);
         else
             print(":-");
-        println("] " BOLDGRAY "note" RESET ": ", note->message);
-        printSourceLine(note->module, start, end);
+        println("] " BOLDGRAY "note" RESET ": ", note.message);
+        printSourceLine(note.module, start, end);
     }
 
-    void reportNote(ArtifactData* data, Note* note) {
+    void reportNote(ArtifactData* data, const Note& note) {
         print("[<unknown>");
         const auto& [start, end] = extractPositions(note);
         if (start)
             print(":", start->line + 1);
         else
             print(":-");
-        println("] " BOLDGRAY "note" RESET ": ", note->message);
-        printSourceLine(note->module, start, end);
+        println("] " BOLDGRAY "note" RESET ": ", note.message);
+        printSourceLine(note.module, start, end);
     }
 
-    void reportError(Artifact* artifact, Error* error) {
+    void reportError(Artifact* artifact, const Error& error) {
         print("[");
-        printArtifactName(error->module->artifact);
+        printArtifactName(error.module->artifact);
         const auto& [start, end] = extractPositions(error);
         if (start)
             print(":", start->line + 1);
         else
             print(":-");
-        println("] " BOLDRED "error" RESET ": ", error->message);
-        printSourceLine(error->module, start, end);
+        println("] " BOLDRED "error" RESET ": ", error.message);
+        printSourceLine(error.module, start, end);
 
-        for (Note* note : error->notes)
-            reportNote(artifact, note);
+        for (const auto& note : error.notes)
+            reportNote(artifact, *note);
     }
 
-    void reportError(ArtifactData* data, Error* error) {
+    void reportError(ArtifactData* data, const Error& error) {
         print("[<unknown>");
         const auto& [start, end] = extractPositions(error);
         if (start)
             print(":", start->line + 1);
         else
             print(":-");
-        println("] " BOLDRED "error" RESET ": ", error->message);
-        printSourceLine(error->module, start, end);
+        println("] " BOLDRED "error" RESET ": ", error.message);
+        printSourceLine(error.module, start, end);
 
-        for (Note* note : error->notes)
-            reportNote(data, note);
+        for (const auto& note : error.notes)
+            reportNote(data, *note);
     }
 
     void reportErrorsAndExit(Artifact* artifact) {
@@ -350,19 +346,19 @@ namespace clover {
     }
 
     void reportErrors(Artifact* artifact) {
-        vec<Error*> errors;
+        vec<own<Error>> errors;
         artifact->takeErrors(errors);
 
-        for (Error* error : reversed(errors))
-            reportError(artifact, error);
+        for (const auto& error : reversed(errors))
+            reportError(artifact, *error);
     }
 
     void reportErrors(ArtifactData* data) {
-        vec<Error*> errors;
+        vec<own<Error>> errors;
         data->takeErrors(errors);
 
-        for (Error* error : reversed(errors))
-            reportError(data, error);
+        for (const auto& error : reversed(errors))
+            reportError(data, *error);
     }
 
     Artifact* compileUntil(Compilation* compilation, ArtifactKind target, Artifact* artifact) {

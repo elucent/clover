@@ -3867,31 +3867,29 @@ namespace clover {
 
     template<typename... Args>
     inline Error& error(ArtifactData* module, AST ast, const Args&... args) {
-        Error* error = new Error(module, ast, args...);
-        module->addError(error);
+        auto& error = module->addError(box<Error>(module, ast, args...));
         if UNLIKELY(config::reportErrorsImmediately)
             reportErrorsAndExit(module);
-        return *error;
+        return error;
     }
 
     template<typename... Args>
     inline Error& Error::note(ArtifactData* module, AST ast, const Args&... args) {
-        notes.push(new Note(module, ast, args...));
+        notes.push(box<Note>(module, ast, args...));
         return *this;
     }
 
     template<typename... Args>
     inline Error& error(ArtifactData* module, ChangePosition ast, const Args&... args) {
-        Error* error = new Error(module, ast, args...);
-        module->addError(error);
+        auto& error = module->addError(box<Error>(module, ast, args...));
         if UNLIKELY(config::reportErrorsImmediately)
             reportErrorsAndExit(module);
-        return *error;
+        return error;
     }
 
     template<typename... Args>
     inline Error& Error::note(ArtifactData* module, ChangePosition ast, const Args&... args) {
-        notes.push(new Note(module, ast, args...));
+        notes.push(box<Note>(module, ast, args...));
         return *this;
     }
 }

@@ -28,19 +28,19 @@ CLOVER_CLI_CXX_SOURCES := $(wildcard $(CLOVER_SRC_ROOT)/cli/*.cpp)
 CLOVER_CLI_DEBUG_OBJS := $(CLOVER_CLI_CXX_SOURCES:%.cpp=$(DEBUG_BUILD)/%.o)
 CLOVER_CLI_RELEASE_OBJS := $(CLOVER_CLI_CXX_SOURCES:%.cpp=$(RELEASE_BUILD)/%.o)
 
-CLOVER_TEST_SOURCES := $(wildcard $(CLOVER_SRC_ROOT)/test/unit/*.cpp)
+CLOVER_TEST_SOURCES := $(wildcard $(CLOVER_SRC_ROOT)/test/unit/*.cpp) $(wildcard $(CLOVER_SRC_ROOT)/test/unit/codegen/*.cpp)
 CLOVER_TEST_DEBUG_OBJS := $(CLOVER_TEST_SOURCES:%.cpp=$(DEBUG_BUILD)/%.o)
 CLOVER_TEST_RELEASE_OBJS := $(CLOVER_TEST_SOURCES:%.cpp=$(RELEASE_BUILD)/%.o)
 
 CLOVER_SRC_TESTS := $(wildcard $(CLOVER_SRC_ROOT)/test/source/*.cl)
 
 CLOVER_DIRS_DEBUG := \
-	$(DEBUG_BUILD)/$(CLOVER_PATH)/test/unit \
+	$(DEBUG_BUILD)/$(CLOVER_PATH)/test/unit/codegen \
 	$(DEBUG_BUILD)/$(CLOVER_PATH)/cli \
 	$(DEBUG_BUILD)/$(CLOVER_PATH)/std \
 	$(DEBUG_BUILD)/include/$(CLOVER_PATH)
 CLOVER_DIRS_RELEASE := \
-	$(RELEASE_BUILD)/$(CLOVER_PATH)/test/unit \
+	$(RELEASE_BUILD)/$(CLOVER_PATH)/test/unit/codegen \
 	$(RELEASE_BUILD)/$(CLOVER_PATH)/cli \
 	$(RELEASE_BUILD)/$(CLOVER_PATH)/std \
 	$(RELEASE_BUILD)/include/$(CLOVER_PATH)

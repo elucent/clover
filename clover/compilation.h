@@ -5,11 +5,10 @@
 #include "util/hash.h"
 #include "util/path.h"
 #include "clover/jitruntime.h"
-#include "clover/limits.h"
+#include "clover/error.h"
 
 namespace clover {
     struct TypeSystem;
-    struct Error;
     struct Compilation;
     struct Scope;
 
@@ -72,7 +71,7 @@ namespace clover {
     struct Artifact;
 
     struct ArtifactData {
-        Error* errors = nullptr;
+        own<Error> errors;
         Artifact* artifact = nullptr;
         u32 numErrors = 0;
 
@@ -85,12 +84,12 @@ namespace clover {
         virtual maybe<const_slice<u32>> getLineOffsets() = 0;
 
         inline bool hasErrors() const {
-            return errors;
+            return !!errors;
         }
 
         u32 errorCount() const;
-        void addError(Error* error);
-        void takeErrors(vec<Error*>& collector);
+        Error& addError(own<Error>&& error);
+        void takeErrors(vec<own<Error>>& collector);
         void clearErrors();
     };
 
@@ -152,8 +151,8 @@ namespace clover {
         void print();
 
         inline bool hasErrors() const { return data->hasErrors(); }
-        inline void addError(Error* error) { data->addError(error); }
-        inline void takeErrors(vec<Error*>& collector) { data->takeErrors(collector); }
+        inline Error& addError(own<Error>&& error) { return data->addError(move(error)); }
+        inline void takeErrors(vec<own<Error>>& collector) { data->takeErrors(collector); }
 
     private:
         inline void update(ArtifactKind kind_in, ArtifactData* data_in, bool doDelete) {
@@ -502,6 +501,34 @@ namespace clover {
         if (dir->parent)
             io = format(io, dir->parent, "/");
         return format(io, dir->compilation->str(dir->name));
+    }
+
+    template<typename... Args>
+    inline Error& error(ArtifactData* module, Pos pos, const Args&... args) {
+        auto& error = module->addError(box<Error>(module, pos, args...));
+        if UNLIKELY(config::reportErrorsImmediately)
+            reportErrorsAndExit(module);
+        return error;
+    }
+
+    template<typename... Args>
+    inline Error& Error::note(ArtifactData* module, Pos pos, const Args&... args) {
+        notes.push(box<Note>(module, pos, args...));
+        return *this;
+    }
+
+    template<typename OriginLike, typename... Args>
+    inline Error& error(ArtifactData* module, OriginLike origin, const Args&... args) {
+        auto& error = module->addError(box<Error>(module, getOrigin(origin), args...));
+        if UNLIKELY(config::reportErrorsImmediately)
+            reportErrorsAndExit(module);
+        return error;
+    }
+
+    template<typename OriginLike, typename... Args>
+    inline Error& Error::note(ArtifactData* module, OriginLike origin, const Args&... args) {
+        notes.push(box<Note>(module, getOrigin(origin), args...));
+        return *this;
     }
 }
 
