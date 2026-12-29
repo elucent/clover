@@ -3925,6 +3925,7 @@ namespace clover {
                     value = generateGetField(genCtx, builder, inputType, input, srcId, inputType.asTuple().fieldType(srcId));
                     generateSetField(genCtx, builder, baseType, base, dstId, value);
                 }
+                return JASMINE_INVALID_OPERAND;
             }
 
             case ASTKind::GetSlice: {

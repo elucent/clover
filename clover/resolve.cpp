@@ -1018,12 +1018,15 @@ namespace clover {
         // we don't need to propagate its address through.
 
         switch (ast.kind()) {
-            case ASTKind::GetField:
-            case ASTKind::GetFields: {
+            case ASTKind::GetFields:
+            case ASTKind::GetIndices:
+                ast.setChild(0, fixupAccessBase(module, ast.child(0)));
+                return ast;
+
+            case ASTKind::GetField: {
                 ast.setChild(0, fixupAccessBase(module, ast.child(0)));
                 AST base = ast.child(0);
-                if (base.kind() == ASTKind::AddrFields || base.kind() == ASTKind::AddrIndices || base.kind() == ASTKind::GetFields
-                    || base.kind() == ASTKind::EnsureAddrFields || base.kind() == ASTKind::EnsureAddrIndices) {
+                if (base.kind() == ASTKind::GetFields || base.kind() == ASTKind::GetIndices) {
                     // Per the aforementioned exception, if we are getting a
                     // field from a tuple of computed addresses, it's okay if
                     // we remain a GetField. Likewise, if our parent - which
@@ -1035,20 +1038,19 @@ namespace clover {
                 }
 
                 // Otherwise, we become an address-of.
-                ast.setKind(ast.kind() == ASTKind::GetField ? ASTKind::EnsureAddrField : ASTKind::EnsureAddrFields);
+                ast.setKind(ASTKind::EnsureAddrField);
                 if (base.kind() == ASTKind::Capture)
                     ast.function()->markCaptureByRef(base.variable());
                 return ast;
             }
-            case ASTKind::GetIndex:
-            case ASTKind::GetIndices: {
+            case ASTKind::GetIndex: {
                 ast.setChild(0, fixupAccessBase(module, ast.child(0)));
 
                 // Because a variadic access always returns a tuple, which can
                 // only be accessed by field and not by index, index getters
                 // along the path have no exception and are always promoted to
                 // address-of operations.
-                ast.setKind(ast.kind() == ASTKind::GetIndex ? ASTKind::EnsureAddrIndex : ASTKind::EnsureAddrIndices);
+                ast.setKind(ASTKind::EnsureAddrIndex);
                 if (ast.child(0).kind() == ASTKind::Capture)
                     ast.function()->markCaptureByRef(ast.child(0).variable());
                 return ast;
@@ -2890,24 +2892,18 @@ namespace clover {
             case ASTKind::AddrField:
             case ASTKind::EnsureAddrField:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
-                assert(isIdentifier(ast.child(1)) || ast.child(1).kind() == ASTKind::Unsigned);
                 return;
             case ASTKind::GetFields:
             case ASTKind::AddrFields:
             case ASTKind::EnsureAddrFields:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
-                for (u32 i = 1; i < ast.arity(); i ++)
-                    assert(isIdentifier(ast.child(i)) || ast.child(i).kind() == ASTKind::Unsigned);
                 return;
             case ASTKind::SetField:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
-                assert(isIdentifier(ast.child(1)) || ast.child(1).kind() == ASTKind::Unsigned);
                 validateResolution(module, fn, some<AST>(ast), ast.child(2));
                 return;
             case ASTKind::SetFields:
                 validateResolution(module, fn, some<AST>(ast), ast.child(0));
-                for (u32 i = 1; i < ast.arity() - 1; i ++)
-                    assert(isIdentifier(ast.child(i)) || ast.child(i).kind() == ASTKind::Unsigned);
                 validateResolution(module, fn, some<AST>(ast), ast.child(ast.arity() - 1));
                 return;
             case ASTKind::GenericFunDecl:

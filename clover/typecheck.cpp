@@ -1699,24 +1699,30 @@ namespace clover {
             case ASTKind::GetIndex:
             case ASTKind::AddrIndex:
             case ASTKind::EnsureAddrIndex:
-            case ASTKind::SetIndex: {
+            case ASTKind::SetIndex:
+            case ASTKind::GetIndices:
+            case ASTKind::SetIndices: {
+                bool isSet = ast.kind() == ASTKind::SetIndex || ast.kind() == ASTKind::SetIndices;
+
                 lhs = inferChild(ctx, function, ast, 0);
                 lhs = toType(module, lhs);
                 lhsType = lhs.type(module);
 
                 rhs = inferChild(ctx, function, ast, 1);
-                if (ast.kind() == ASTKind::SetIndex)
-                    value = inferChild(ctx, function, ast, 2);
+                if (isSet)
+                    value = inferChild(ctx, function, ast, ast.arity() - 1);
                 Type indexType = toType(module, rhs).type(module);
 
                 varType = module->varType(ast);
-                if (ast.kind() != ASTKind::SetIndex)
+                if (!isSet)
                     ctx.ensureResolved(varType);
                 switch (ast.kind()) {
                     case ASTKind::GetIndex:
+                    case ASTKind::GetIndices:
                         ast.setType(varType);
                         break;
                     case ASTKind::SetIndex:
+                    case ASTKind::SetIndices:
                         ast.setType(module->voidType());
                         break;
                     case ASTKind::AddrIndex:
@@ -1727,14 +1733,14 @@ namespace clover {
                         unreachable("Expected indexed access.");
                 }
 
-                if (ast.kind() == ASTKind::SetIndex) {
+                if (isSet) {
                     Type initType = toType(module, value).type(module);
                     ctx.constraints->constrainOrder(initType, varType);
                 }
 
                 ctx.constraints->constrainOrder(lhsType, varType);
                 ctx.constraints->constrainOrder(indexType, varType);
-                return ast.kind() == ASTKind::SetIndex ? fromType(module->voidType()) : fromNodeType(ast);
+                return fromNodeType(ast);
             }
 
             case ASTKind::GetSlice:
@@ -1814,42 +1820,48 @@ namespace clover {
             case ASTKind::GetField:
             case ASTKind::AddrField:
             case ASTKind::EnsureAddrField:
-            case ASTKind::SetField: {
+            case ASTKind::SetField:
+            case ASTKind::GetFields:
+            case ASTKind::SetFields:
+            case ASTKind::AddrFields: {
+                bool isSet = ast.kind() == ASTKind::SetField || ast.kind() == ASTKind::SetFields;
                 lhs = inferChild(ctx, function, ast, 0);
                 lhs = toType(module, lhs);
                 lhsType = lhs.type(module);
 
-                if (ast.kind() == ASTKind::SetField) {
-                    rhs = inferChild(ctx, function, ast, 2);
+                if (isSet) {
+                    rhs = inferChild(ctx, function, ast, ast.arity() - 1);
                     rhs = toType(module, rhs);
                     rhsType = rhs.type(module);
                 }
 
                 varType = module->varType(ast);
-                if (ast.kind() != ASTKind::SetField)
+                if (!isSet)
                     ctx.ensureResolved(varType);
 
-                if (ast.kind() == ASTKind::SetField)
-                    ast.setType(module->voidType());
-                else if (ast.kind() == ASTKind::AddrField || ast.kind() == ASTKind::EnsureAddrField)
-                    ast.setType(module->ptrType(varType));
-                else if (ast.kind() == ASTKind::GetField)
-                    ast.setType(varType);
+                switch (ast.kind()) {
+                    case ASTKind::GetField:
+                    case ASTKind::GetFields:
+                    case ASTKind::AddrFields:
+                        ast.setType(varType);
+                        break;
+                    case ASTKind::AddrField:
+                    case ASTKind::EnsureAddrField:
+                        ast.setType(module->ptrType(varType));
+                        break;
+                    case ASTKind::SetField:
+                    case ASTKind::SetFields:
+                        ast.setType(module->voidType());
+                        break;
+                    default:
+                        unreachable("Invalid AST kind.");
+                }
 
                 ctx.constraints->constrainOrder(lhsType, varType);
+                if (isSet)
+                    ctx.constraints->constrainOrder(rhsType, varType);
+
                 ctx.checkLater(ast);
-                return fromNodeType(ast);
-            }
-
-            case ASTKind::GetFields: {
-                assert(ast.arity() > 1);
-                lhs = inferChild(ctx, function, ast, 0);
-                lhs = toType(module, lhs);
-                lhsType = lhs.type(module);
-
-                ast.setType(module->varType(ast));
-                ctx.ensureResolved(ast.type());
-                ctx.constraints->constrainOrder(lhsType, ast.type());
                 return fromNodeType(ast);
             }
 
@@ -3521,6 +3533,7 @@ namespace clover {
                 if (baseType.isVar())
                     baseType = concreteType(module, baseType);
 
+                Type fieldType;
                 if (baseType.isStruct()) {
                     assert(isIdentifier(ast.child(1)));
                     Symbol field = ast.child(1).symbol();
@@ -3530,36 +3543,8 @@ namespace clover {
                     for (u32 i = 0; i < structType.count(); i ++) {
                         if (field == structType.fieldName(i)) {
                             ast.setChild(1, module->add(ASTKind::Field, FieldId(i)));
-
-                            switch (ast.kind()) {
-                                case ASTKind::GetField:
-                                    unify(structType.fieldType(i), refinedType, ast, ctx);
-                                    break;
-                                case ASTKind::AddrField:
-                                    unifySubstituting(structType.fieldType(i), refinedType, ast, ctx);
-                                    break;
-                                case ASTKind::SetField:
-                                    unify(inferredType(ctx, function, ast.child(2)), structType.fieldType(i), ast, ctx);
-                                    refinedType.asVar().makeEqual(module->voidType());
-                                    break;
-                                case ASTKind::EnsureAddrField: {
-                                    refinedType = ast.type();
-                                    auto fieldType = expand(structType.fieldType(i));
-                                    if (fieldType.isPtr()) {
-                                        unifySubstituting(fieldType, refinedType, ast, ctx);
-                                        ast.setKind(ASTKind::GetField);
-                                    } else {
-                                        assert(refinedType.isPtr());
-                                        unifySubstituting(fieldType, refinedType.asPtr().elementType(), ast, ctx);
-                                        ast.setKind(ASTKind::AddrField);
-                                    }
-                                    break;
-                                }
-                                default:
-                                    unreachable("Expected a field access.");
-                            }
-
-                            return RefineSuccess;
+                            fieldType = structType.fieldType(i);
+                            break;
                         }
                         auto name = module->str(structType.fieldName(i));
                         if (name.size() == 1 || (name.size() < 4 && utf8_length(name.data(), name.size()) == 1)) {
@@ -3572,7 +3557,7 @@ namespace clover {
                     }
 
                     // Try swizzling if there were single-letter fields.
-                    if (swizzleCandidates.size()) {
+                    if (!fieldType && swizzleCandidates.size()) {
                         auto name = ast.module->str(field);
                         vec<FieldId> indices;
                         bool swizzleFailed = false;
@@ -3591,14 +3576,13 @@ namespace clover {
                                 break;
                             }
                         }
-                        assert(!swizzleFailed); // If swizzling failed, this is just a bad access.
+                        type_assert(!swizzleFailed); // If swizzling failed, this is just a bad access.
 
                         vec<Type> fieldTypes;
                         for (FieldId i : indices)
                             fieldTypes.push(ast.kind() == ASTKind::AddrField ? module->ptrType(structType.fieldType(i.id)) : structType.fieldType(i.id));
                         Type result = module->tupleType(fieldTypes);
                         unify(result, refinedType, ast, ctx);
-                        AST newAST;
                         switch (ast.kind()) {
                             case ASTKind::GetField:
                                 module->replace(ast, module->add(ASTKind::GetFields, ast.origin(), ast.scope(), result, ast.indexedChild(0), indices));
@@ -3610,9 +3594,9 @@ namespace clover {
                                 unreachable("TODO: Implement swizzling for ensured field.");
                                 break;
                             case ASTKind::SetField:
-                                module->replace(ast, module->add(ASTKind::SetFields, ast.origin(), ast.scope(), module->voidType(), ast.indexedChild(0), indices, ast.indexedChild(2)));
-                                unify(inferredType(ctx, function, ast.child(2)), result, ast, ctx);
-                                refinedType.asVar().makeEqual(module->voidType());
+                                ast = module->replace(ast, module->add(ASTKind::SetFields, ast.origin(), ast.scope(), module->voidType(), ast.indexedChild(0), indices, ast.indexedChild(2)));
+                                unify(inferredType(ctx, function, ast.child(ast.arity() - 1)), refinedType, ast, ctx);
+                                unify(refinedType, result, ast, ctx);
                                 break;
                             default:
                                 unreachable("Expected a field access.");
@@ -3620,7 +3604,8 @@ namespace clover {
                         return RefineSuccess;
                     }
 
-                    type_error("Undefined field name '", module->str(field), "'");
+                    if (!fieldType)
+                        type_error("Undefined field name '", module->str(field), "'");
                 } else if (baseType.isTuple()) {
                     assert(ast.child(1).kind() == ASTKind::Unsigned);
                     auto id = ast.child(1).uintConst();
@@ -3628,42 +3613,44 @@ namespace clover {
                     if (id >= tupleType.count())
                         type_error("Tried to access field ", id, " of tuple with only ", tupleType.count(), " members.");
                     ast.setChild(1, module->add(ASTKind::Field, FieldId(id)));
-
-                    switch (ast.kind()) {
-                        case ASTKind::GetField:
-                            unify(tupleType.fieldType(id), refinedType, ast, ctx);
-                            break;
-                        case ASTKind::AddrField:
-                            unifySubstituting(tupleType.fieldType(id), refinedType, ast, ctx);
-                            break;
-                        case ASTKind::SetField:
-                            unify(inferredType(ctx, function, ast.child(2)), tupleType.fieldType(id), ast, ctx);
-                            refinedType.asVar().makeEqual(module->voidType());
-                            break;
-                        case ASTKind::EnsureAddrField: {
-                            refinedType = ast.type();
-                            auto fieldType = expand(tupleType.fieldType(id));
-                            if (fieldType.isPtr()) {
-                                unifySubstituting(fieldType, refinedType, ast, ctx);
-                                ast.setKind(ASTKind::GetField);
-                            } else {
-                                assert(refinedType.isPtr());
-                                unifySubstituting(fieldType, refinedType.asPtr().elementType(), ast, ctx);
-                                ast.setKind(ASTKind::AddrField);
-                            }
-                            break;
-                        }
-                        default:
-                            unreachable("Expected a field access.");
-                    }
+                    fieldType = tupleType.fieldType(id);
                 } else
                     type_error("Couldn't access field from base of type ", baseType);
 
-                return RefineSuccess;
+                fieldType = expand(fieldType);
+                switch (ast.kind()) {
+                    case ASTKind::GetField:
+                        unify(fieldType, refinedType, ast, ctx);
+                        return RefineSuccess;
+                    case ASTKind::AddrField:
+                        unifySubstituting(fieldType, refinedType, ast, ctx);
+                        return RefineSuccess;
+                    case ASTKind::SetField:
+                        unify(inferredType(ctx, function, ast.child(2)), fieldType, ast, ctx);
+                        refinedType.asVar().makeEqual(module->voidType());
+                        return RefineSuccess;
+                    case ASTKind::EnsureAddrField: {
+                        refinedType = ast.type();
+                        if (fieldType.isPtr()) {
+                            unifySubstituting(fieldType, refinedType, ast, ctx);
+                            ast.setKind(ASTKind::GetField);
+                        } else {
+                            assert(refinedType.isPtr());
+                            unifySubstituting(fieldType, refinedType.asPtr().elementType(), ast, ctx);
+                            ast.setKind(ASTKind::AddrField);
+                        }
+                        return RefineSuccess;
+                    }
+                    default:
+                        unreachable("Expected a field access.");
+                }
             }
 
-            case ASTKind::GetFields: {
+            case ASTKind::GetFields:
+            case ASTKind::AddrFields:
+            case ASTKind::SetFields: {
                 Type baseType = inferredType(ctx, function, ast.child(0));
+                bool didDereference = false;
 
                 if (baseType.isVar())
                     baseType = concreteType(module, baseType);
@@ -3671,44 +3658,74 @@ namespace clover {
                 if (baseType.isPtr()) {
                     // Implicit dereference is permitted on field access.
                     baseType = expand(baseType.asPtr().elementType());
+                    didDereference = true;
+                }
+
+                while (baseType.isVar()) {
+                    Type assignment = canonicalTypeInBounds(module->types, baseType.asVar().lowerBound(), baseType.asVar().upperBound());
+                    if (assignment.isPtr() && !didDereference) {
+                        baseType = assignment = assignment.asPtr().elementType();
+                        didDereference = true;
+                        continue;
+                    }
+                    if (assignment == Bottom)
+                        return NotEnoughInformation;
+                    break;
                 }
 
                 if (baseType.isVar())
                     baseType = concreteType(module, baseType);
 
+                vec<TypeIndex> fieldTypes;
                 if (baseType.isStruct()) {
                     auto structType = baseType.asStruct();
-
-                    if (ast.type().isVar()) {
-                        vec<Type> types;
-                        for (u32 i = 1; i < ast.arity(); i ++)
-                            types.push(module->varType());
-                        Type old = ast.type();
-                        ast.setType(module->tupleType(types));
-                        if (old.isVar())
-                            unify(old, ast, ctx);
-                    }
-                    type_assert(ast.type().isTuple());
-                    auto astTuple = ast.type().asTuple();
-
-                    for (u32 i = 1; i < ast.arity(); i ++) {
+                    for (u32 i = 1; i < ast.arity() - (ast.kind() == ASTKind::SetFields ? 1 : 0); i ++) {
                         Symbol field = ast.child(i).symbol();
                         bool foundField = false;
                         for (u32 j = 0; j < structType.count(); j ++) {
                             if (field == structType.fieldName(j)) {
                                 ast.setChild(i, module->add(ASTKind::Field, FieldId(j)));
-                                unify(structType.fieldType(j), astTuple.fieldType(i), ast, ctx);
+                                fieldTypes.push(structType.fieldTypeIndex(j));
                                 foundField = true;
+                                break;
                             }
                         }
                         type_assert(foundField);
                     }
-                    return RefineSuccess;
                 } else if (baseType.isTuple()) {
                     auto tupleType = baseType.asTuple();
-                    unreachable("TODO: Tuple accesses");
+                    for (u32 i = 1; i < ast.arity() - (ast.kind() == ASTKind::SetFields ? 1 : 0); i ++) {
+                        auto id = ast.child(i).uintConst();
+                        if (id >= tupleType.count())
+                            type_error("Tried to access field ", id, " of tuple with only ", tupleType.count(), " members.");
+                        ast.setChild(i, module->add(ASTKind::Field, FieldId(id)));
+                        fieldTypes.push(tupleType.fieldTypeIndex(id));
+                    }
                 } else
                     unreachable("Unexpected base type '", baseType, "' in multi-field access.");
+
+                switch (ast.kind()) {
+                    case ASTKind::GetFields: {
+                        for (auto& index : fieldTypes)
+                            index = expand(module->types, index);
+                        unify(module->tupleType(fieldTypes), refinedType, ast, ctx);
+                        return RefineSuccess;
+                    }
+                    case ASTKind::AddrFields:
+                        for (auto& index : fieldTypes)
+                            index = module->ptrType(expand(module->types, index)).index;
+                        unifySubstituting(module->tupleType(fieldTypes), refinedType, ast, ctx);
+                        return RefineSuccess;
+                    case ASTKind::SetFields: {
+                        for (auto& index : fieldTypes)
+                            index = expand(module->types, index);
+                        unify(refinedType, module->tupleType(fieldTypes), ast, ctx);
+                        unify(inferredType(ctx, function, ast.child(ast.arity() - 1)), refinedType, ast, ctx);
+                        return RefineSuccess;
+                    }
+                    default:
+                        unreachable("Expected a field access.");
+                }
             }
 
             case ASTKind::ForExpr:
@@ -3968,7 +3985,9 @@ namespace clover {
             case ASTKind::GetIndex:
             case ASTKind::AddrIndex:
             case ASTKind::EnsureAddrIndex:
-            case ASTKind::SetIndex: {
+            case ASTKind::SetIndex:
+            case ASTKind::GetIndices:
+            case ASTKind::SetIndices: {
                 Type srcType = inferredType(ctx, function, ast.child(0));
                 Type baseType = dereferenceIfPointer(module, srcType, ast.kind() != ASTKind::GetIndex);
 
@@ -4022,6 +4041,32 @@ namespace clover {
                                     unifySubstituting(fieldType, refinedType.asPtr().elementType(), ast, ctx);
                                     ast.setKind(ASTKind::AddrField);
                                 }
+                                break;
+                            default:
+                                unreachable("Invalid kind.");
+                        }
+                        return RefineSuccess;
+                    }
+                    case ASTKind::GetIndices:
+                    case ASTKind::SetIndices: {
+                        vec<FieldId> fields;
+                        vec<TypeIndex> fieldTypes;
+                        for (u32 i = 1; i < ast.arity() - (ast.kind() == ASTKind::SetIndices); i ++) {
+                            auto index = ast.child(i);
+                            type_assert(index.kind() == ASTKind::Unsigned);
+                            type_assert(index.uintConst() < baseType.asTuple().count());
+                            fieldTypes.push(baseType.asTuple().fieldTypeIndex(index.uintConst()));
+                            ast.setChild(i, module->add(ASTKind::Field, FieldId(ast.child(i).uintConst())));
+                        }
+                        switch (ast.kind()) {
+                            case ASTKind::GetIndices:
+                                ast.setKind(ASTKind::GetFields);
+                                unify(module->tupleType(fieldTypes), refinedType, ast, ctx);
+                                break;
+                            case ASTKind::SetIndices:
+                                ast.setKind(ASTKind::SetFields);
+                                unify(refinedType, module->tupleType(fieldTypes), ast, ctx);
+                                unify(inferredType(ctx, function, ast.child(ast.arity() - 1)), refinedType, ast, ctx);
                                 break;
                             default:
                                 unreachable("Invalid kind.");
@@ -5002,17 +5047,9 @@ namespace clover {
 
                 // First we make sure we're greater than all of our subtypes...
 
-                bool canRefine = true;
                 for (Constraint constraint : constraints.constraints[i]) {
-                    if (constraint.kind == Constraint::Order) {
-                        auto other = expand(constraints.types->get(constraints.constrainedTypes[constraint.index]));
-                        if (other.isVar()) {
-                            auto assignment = canonicalTypeInBounds(constraints.types, lowerBound(other), upperBound(other));
-                            if (assignment == Bottom)
-                                canRefine = true; // Only refine if the types we're refining from have nontrivial assignments.
-                        }
+                    if (constraint.kind == Constraint::Order)
                         continue;
-                    }
                     processSubtypeConstraint(type, constraint);
                 }
 
@@ -5022,7 +5059,7 @@ namespace clover {
 
                 bool preserveOrderingConstraints = false;
 
-                if (canRefine && constraints.constraints[i].doesNeedRefinement()) {
+                if (constraints.constraints[i].doesNeedRefinement()) {
                     assert(origType.isVar());
                     assert(origType.asVar().hasOwner());
 
@@ -5034,6 +5071,8 @@ namespace clover {
                         case RefineFailure:
                             type_error("Couldn't refine node ", ast, " after inferring type ", type);
                         case NotEnoughInformation:
+                            if UNLIKELY(config::verboseUnify > 3)
+                                println("[TYPE]\tDeferring refinement of type ", origType, " and node ", ast, " due to lacking information.");
                             preserveOrderingConstraints = true;
                             break;
                     }
@@ -5044,7 +5083,7 @@ namespace clover {
                 // refinement, but another type that does need refinement was
                 // forwarded to it.
 
-                if UNLIKELY(canRefine && constraints.constraints[i].hasRefinementList) {
+                if UNLIKELY(constraints.constraints[i].hasRefinementList) {
                     auto& list = constraints.constraints[i].refinementList(constraints);
 
                     if UNLIKELY(config::verboseUnify >= 3) {
@@ -5069,6 +5108,8 @@ namespace clover {
                             case RefineFailure:
                                 type_error("Couldn't refine node ", ast, " after inferring type ", type);
                             case NotEnoughInformation:
+                                if UNLIKELY(config::verboseUnify > 3)
+                                    println("[TYPE]\tDeferring refinement of type ", origType, " and node ", ast, " due to lacking information.");
                                 preserveOrderingConstraints = true;
                                 toKeep.on(i);
                                 break;
@@ -5126,6 +5167,7 @@ namespace clover {
                     Type type = types->get(constraints.constrainedTypes[i]);
                     if (type.isVar() && type.asVar().isEqual()) {
                         auto other = constraints.index(expand(type));
+                        nonForwarded.on(other);
                         if (constraints.constraints[i].hasRefinementList) {
                             const auto& list = constraints.constraints[i].refinementList(constraints);
                             constraints.constraints[other].ensureRefinementList(constraints).append(list);
@@ -5144,6 +5186,8 @@ namespace clover {
                             if UNLIKELY(config::verboseUnify >= 3)
                                 println("[TYPE]\tAppended type ", type, " to refinement list of ", expand(type));
                         }
+                        if UNLIKELY(config::verboseUnify >= 3)
+                            println("[TYPE]\tForwarding ", constraints.constraints[i].size(), " constraints on type ", type, " to type ", expand(type));
                         for (u32 j = 0; j < constraints.constraints[i].size(); j ++)
                             constraints.constraints[other].add(constraints.constraints[i][j]);
                         constraints.constraints[i].forwardTo(other);
@@ -5570,6 +5614,7 @@ namespace clover {
             expand(module->type(v)).concretify();
         for (AST ast : *globalCtx.lateChecks) {
             assert(!ast.isLeaf());
+            ast = ast.module->node(ast.node); // Needed because we may have replaced the node since reporting this check.
             check(globalCtx, ast.function(), ast);
         }
         globalCtx.lateChecks->clear();

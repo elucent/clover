@@ -118,6 +118,104 @@ i32 test4(): countNotMatching(colors, Green)
     ASSERT_EQUAL(test4(), 7);
 }
 
+TEST(codegen_tuple_get_field) {
+    auto instance = COMPILE(R"(
+f32 test((i32, f32, bool) tup, i32 i):
+    match i:
+        case 0:
+            tup.0
+        case 1:
+            tup[0 + 1]
+        else:
+            42 if tup.2 else 43
+)");
+
+    auto exec = load(instance.artifact);
+    auto test = lookup<f32(triple<i32, f32, bool>, i32)>("test((i32,f32,bool),i32)f32", exec);
+
+    triple<i32, f32, bool> tup = { 1, 2, false };
+    ASSERT_EQUAL(test(tup, 0), 1);
+    ASSERT_EQUAL(test(tup, 1), 2);
+    ASSERT_EQUAL(test(tup, 2), 43);
+}
+
+TEST(codegen_get_fields) {
+    auto instance = COMPILE(R"(
+(i32, i32) mul((i32, i32) a, (i32, i32) b):
+    (a[0] * b[0], a[1] * b[1])
+
+i32 test1():
+    var tup: (1, 2, 3, 4)
+    var a: tup.(0, 1), b: tup.(1, 2), c: tup.(2, 0)
+    var prod: a.mul(b).mul(c)
+    return prod[0] + prod[1]
+
+i32 test2():
+    var tup: (1, 2, 3, 4)
+    var a: tup[0, 1], b: tup[1, 2], c: tup[2, 0]
+    var prod: a.mul(b).mul(c)
+    return prod[0] + prod[1]
+
+type Vec3:
+    i32 x, y, z
+
+i32 test3():
+    var vec: Vec3(1, 2, 3)
+    var a: vec.xy, b: vec.yz, c: vec.zx
+    var prod: a.mul(b).mul(c)
+    return prod[0] + prod[1]
+)");
+
+    auto exec = load(instance.artifact);
+    auto test1 = lookup<i32()>("test1()i32", exec);
+    auto test2 = lookup<i32()>("test2()i32", exec);
+    auto test3 = lookup<i32()>("test3()i32", exec);
+
+    ASSERT_EQUAL(test1(), 12);
+    ASSERT_EQUAL(test2(), 12);
+    ASSERT_EQUAL(test3(), 12);
+}
+
+TEST(codegen_set_fields) {
+    auto instance = COMPILE(R"(
+i32[3] test1():
+    var tup: (1, 2, 3)
+    tup.(0, 1) = tup.(1, 0) # (2, 1, 3)
+    tup.(2, 1) = tup.(1, 2) # (2, 3, 1)
+    tup.(1, 0) = tup.(0, 1) # (3, 2, 1)
+    return [tup.0, tup.1, tup.2]
+
+i32[3] test2():
+    var tup: (1, 2, 3)
+    tup[0, 1] = tup[1, 0] # (2, 1, 3)
+    tup[2, 1] = tup[1, 2] # (2, 3, 1)
+    tup[1, 0] = tup[0, 1] # (3, 2, 1)
+    return [tup[0], tup[1], tup[2]]
+
+type Vec3:
+    i32 x, y, z
+
+i32[3] test3():
+    var vec: Vec3(1, 2, 3)
+    vec.xy = vec.yx
+    vec.zy = vec.yz
+    vec.yx = vec.xy
+    return [vec.x, vec.y, vec.z]
+)");
+
+    auto exec = load(instance.artifact);
+    auto test1 = lookup<array<i32, 3>()>("test1()i32[3]", exec);
+    auto test2 = lookup<array<i32, 3>()>("test2()i32[3]", exec);
+    auto test3 = lookup<array<i32, 3>()>("test3()i32[3]", exec);
+
+    auto arr1 = test1(), arr2 = test2(), arr3 = test3();
+    for (i64 i = 0, j = 3; i < 3; i ++, j --) {
+        ASSERT_EQUAL(arr1[i], j);
+        ASSERT_EQUAL(arr2[i], j);
+        ASSERT_EQUAL(arr3[i], j);
+    }
+}
+
 TEST(codegen_iterate_tuple_zipped) {
     auto instance = COMPILE(R"(
 bool test1():
